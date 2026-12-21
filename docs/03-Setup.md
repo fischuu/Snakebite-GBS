@@ -21,7 +21,9 @@ The settings that end with `-file` say where the other files are, relative to th
 [Usage](04-Usage.md).
 
 `resource_sets` has the sizes of the SLURM jobs. The defaults are for CSC's
-Roihu, so check them on another system.
+Roihu, so check them on another system. The smallest, `tiny`, is for steps that take seconds.
+
+`test_error: "True"` adds the rule `test_error`, which fails on purpose, to try out retries on a cluster. It is for developers, and off without the line.
 
 ## config/escalation.yaml
 
