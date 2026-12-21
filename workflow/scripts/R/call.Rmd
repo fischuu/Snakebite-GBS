@@ -1,0 +1,283 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: call"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("call")
+
+references <- c("mock", "draft", if (nzchar(ctx$features$genome %||% "")) "genome")
+variants <- map(setNames(references, references), function(reference) {
+  load_tool(paste("GBS-SNP-CROP,", REFERENCE_LABELS[[reference]]), {
+    file <- p("results", "call", "vcf", paste0(reference, ".filtered.vcf"))
+    if (file.exists(file)) read_vcf(file)
+  }, NULL)
+})
+variants <- compact(variants)
+# The unfiltered ones can be many times more, so only their number is counted
+count_sites <- function(file) as.numeric(system(sprintf("grep -vc '^#' %s || true", shQuote(file)), intern = TRUE))
+numbers <- load_tool("the VCF files", map_dfr(references, function(reference) {
+  files <- p("results", "call", "vcf", paste0(reference, c(".unfiltered.vcf", ".filtered.vcf")))
+  candidates <- p("results", "call", "gbs_snp_crop", reference, "positions.txt")
+  if (all(file.exists(files))) {
+    tibble(reference = reference, candidates = as.numeric(system(sprintf("wc -l < %s", shQuote(candidates)), intern = TRUE)), unfiltered = count_sites(files[[1]]), filtered = count_sites(files[[2]]))
+  }
+}))
+settings <- ctx$params$call
+main <- if ("mock" %in% names(variants)) variants$mock else if (length(variants) > 0) variants[[1]]
+stats <- map(variants, ~ site_stats(.x$genotypes))
+```
+
+```{r brief}
+section("Results in brief", {
+  if (nrow(numbers) == 0) {
+    no_output("GBS-SNP-CROP", "results/call/vcf/")
+  } else {
+    for (one in numbers$reference) {
+      row <- filter(numbers, reference == one)
+      para("**", REFERENCE_LABELS[[one]], "**: **", fmt_int(row$filtered), " variants** passed the filters, of ", fmt_int(row$candidates), " candidate positions.")
+    }
+    if (nrow(main$sites) > 0) {
+      overall <- stats[[1]]
+      para("In the ", if ("mock" %in% names(variants)) "mock reference" else "first of these", ", a sample has no genotype at ", fmt_pct(mean(overall$missing_pct)), " of the variants on average, and the rarer allele has a median frequency of ",
+           fmt_num(median(pmin(overall$frequency, 1 - overall$frequency), na.rm = TRUE), 2), ".")
+      poor <- colMeans(is.na(main$genotypes))
+      poor <- names(poor)[poor > 0.5]
+      if (length(poor) > 0) para("**More than half of the genotypes are missing** in ", paste0("`", poor, "`", collapse = ", "), ". Think about leaving these samples out, as they count in the limit `min_call_rate` for all others.")
+    } else {
+      para("**No variant is left in the mock reference.** With few samples or few reads, the limits of `call: gbs_snp_crop` in `config/params.yaml` are too strict.")
+    }
+    para("The VCF files are in `results/call/vcf/`. `mock.filtered.vcf` is the main result of a project without a reference genome.")
+  }
+})
+```
+
+```{r numbers}
+section("Variants and filters", {
+  if (nrow(numbers) > 0) {
+    show_table(
+      numbers %>% transmute(Reference = REFERENCE_LABELS[reference], Candidates = fmt_int(candidates), `Without filters` = fmt_int(unfiltered), Filtered = fmt_int(filtered), Share = fmt_pct(100 * filtered / pmax(candidates, 1))),
+      "Candidate positions, where at least one sample has more than one base, and what is left of them. The draft has the clusters before the refinement", "variants", export = numbers
+    )
+    crop <- settings$gbs_snp_crop
+    para("A variant passes if")
+    bullets(c(
+      paste0("more than ", fmt_pct(100 * crop$min_call_rate, 0), " of the samples have a genotype,"),
+      paste0("these have a mean depth of ", crop$min_mean_depth, " to ", crop$max_mean_depth, " reads,"),
+      paste0("at least ", fmt_pct(100 * crop$min_alt_strength, 0), " of the reads that don't have the main allele have the same other one.")
+    ))
+    para("A genotype needs at least ", crop$min_depth_homozygote, " reads for a homozygote, or ", crop$min_depth_homozygote_one_alt, " if one read has the other allele, and ", crop$min_depth_heterozygote,
+         " reads of each allele for a heterozygote. Genotypes with fewer reads are missing.")
+    substitutions <- map_dfr(names(variants), ~ count(variants[[.x]]$sites, ref, alt) %>% mutate(reference = .x)) %>% filter(nchar(ref) == 1, nchar(alt) == 1)
+    if (nrow(substitutions) > 0) {
+      transitions <- c("AG", "GA", "CT", "TC")
+      ratio <- substitutions %>% group_by(reference) %>% summarise(transitions = sum(n[paste0(ref, alt) %in% transitions]), transversions = sum(n) - transitions, .groups = "drop")
+      show_table(
+        ratio %>% transmute(Reference = REFERENCE_LABELS[reference], Transitions = fmt_int(transitions), Transversions = fmt_int(transversions), `Ts/Tv` = fmt_num(transitions / pmax(transversions, 1), 2)),
+        "Transitions (A and G, or C and T) and transversions (all others). Random errors would give a ratio of 0.5", "transitions", export = ratio
+      )
+      wide <- substitutions %>% group_by(reference, ref, alt) %>% summarise(n = sum(n), .groups = "drop")
+      write_tsv(wide, file.path(ctx$tables, "substitutions.tsv"))
+    }
+    para("REF is the base of the reference, and ALT the other one. **The depths (AD) don't follow this order**: GBS-SNP-CROP writes the depth of the more frequent allele first, also where this is ALT. ",
+         "See Known problems in `docs/10-Troubleshooting.md` before you use them.")
+  }
+})
+```
+
+```{r sites}
+section("The variants", {
+  if (length(variants) > 0) {
+    all <- map_dfr(names(stats), ~ mutate(stats[[.x]], reference = factor(REFERENCE_LABELS[[.x]], levels = REFERENCE_LABELS[references]))) %>% mutate(minor = pmin(frequency, 1 - frequency))
+    summary <- all %>% group_by(reference) %>% summarise(
+      variants = n(), no_difference = sum(minor == 0, na.rm = TRUE), rare = sum(minor > 0 & minor < 0.05, na.rm = TRUE), median_minor = median(minor, na.rm = TRUE),
+      missing = mean(missing_pct), heterozygous = mean(heterozygous_pct, na.rm = TRUE), .groups = "drop"
+    )
+    show_table(
+      summary %>% transmute(Reference = reference, Variants = fmt_int(variants), `All the same` = fmt_int(no_difference), `Below 5%` = fmt_int(rare), `Median frequency` = fmt_num(median_minor, 2),
+                            `Missing` = fmt_pct(missing), Heterozygotes = fmt_pct(heterozygous)),
+      "The filtered variants. All the same are sites where no called genotype differs, Below 5% are those with a rare second allele, and the frequency is the one of the rarer allele among the samples with a genotype", "sites", export = summary
+    )
+    binned <- all %>% filter(is.finite(minor)) %>% count(reference, frequency = pmin(floor(minor * 20), 9) / 20 + 0.025)
+    write_tsv(binned, file.path(ctx$tables, "allele_frequencies.tsv"))
+    show_figure(
+      ggplot(binned, aes(frequency, n)) + geom_col(fill = PALETTE[[1]]) + facet_wrap(~reference, scales = "free_y") + labs(x = "Frequency of the rarer allele", y = "Variants") + theme_report(),
+      "allele_frequencies", "Frequencies of the rarer allele.", height = 2.6
+    )
+    crowded <- filter(all, heterozygous_pct > 90)
+    if (nrow(crowded) > 0) {
+      para(plural(nrow(crowded), "variant"), " (", fmt_pct(100 * nrow(crowded) / nrow(all)), ") are heterozygous in more than 90% of the samples. These are mostly two similar places of the genome that went into one cluster. ",
+           "Remove them before you use the genotypes for relationships or associations.")
+    }
+    if ("mock" %in% names(variants)) {
+      per_locus <- variants$mock$sites %>% count(sequence, name = "variants") %>% count(variants, name = "loci")
+      write_tsv(per_locus, file.path(ctx$tables, "variants_per_locus.tsv"))
+      positions <- variants$mock$sites %>% count(position = 10 * (position %/% 10) + 5)
+      write_tsv(positions, file.path(ctx$tables, "positions_in_locus.tsv"))
+      show_figure(
+        ggplot(positions, aes(position, n)) + geom_col(width = 10, fill = PALETTE[[1]]) + labs(x = "Position in the locus of the mock reference (bp)", y = "Variants") + theme_report(),
+        "positions_in_locus", "Where in the loci the variants are. A peak at the end of the reads, or at the place where two reads of a pair were joined, points to errors.", height = 2.6
+      )
+      show_table(per_locus %>% transmute(`Variants on the locus` = fmt_int(variants), Loci = fmt_int(loci)), "Variants per locus of the mock reference. Loci with many variants are often two similar places of the genome", "variants_per_locus", export = per_locus, max_rows = 15)
+    }
+    if ("genome" %in% names(variants) && nrow(variants$genome$sites) > 0) {
+      index <- read_tsv(p("results", "reference", "genome", "genome.fa.fai"), col_names = c("sequence", "length"), col_types = "cd", progress = FALSE)
+      chromosomes <- variants$genome$sites %>% count(sequence) %>% left_join(select(index, sequence, length), by = "sequence") %>% mutate(per_mb = 1e6 * n / length) %>% arrange(desc(length))
+      show_table(
+        chromosomes %>% transmute(Sequence = sequence, Length = fmt_bp(length), Variants = fmt_int(n), `Per Mb` = fmt_num(per_mb)),
+        "Variants on the sequences of the genome, beginning with the longest", "variants_per_chromosome", export = chromosomes, max_rows = 40
+      )
+    }
+  }
+})
+```
+
+```{r samples}
+section("The genotypes of each sample", {
+  if (length(variants) > 0) {
+    reads <- load_tool("samtools idxstats", colSums(read_coverage("mock")$reads), NULL)
+    per_sample <- map_dfr(names(variants), function(reference) {
+      genotypes <- variants[[reference]]$genotypes
+      tibble(reference = reference, sample = colnames(genotypes), variants = nrow(genotypes), missing = colSums(is.na(genotypes)),
+             heterozygous = colSums(genotypes == 1, na.rm = TRUE), called = variants - missing)
+    }) %>% mutate(missing_pct = 100 * missing / pmax(variants, 1), heterozygous_pct = 100 * heterozygous / pmax(called, 1), reads = if (is.null(reads)) NA_real_ else reads[sample])
+    wide <- per_sample %>% transmute(sample, reference = factor(REFERENCE_LABELS[reference], levels = REFERENCE_LABELS[references]), missing = fmt_pct(missing_pct), het = fmt_pct(heterozygous_pct)) %>%
+      arrange(reference) %>% pivot_wider(names_from = reference, values_from = c(missing, het), names_glue = "{reference}, {.value}")
+    show_table(
+      wide %>% rename(Sample = sample),
+      "Missing and heterozygous genotypes of each sample in each reference", "samples", export = per_sample, max_rows = 60
+    )
+    show_figure(
+      per_sample %>% transmute(sample = sample_factor(sample), reference = factor(REFERENCE_LABELS[reference], levels = REFERENCE_LABELS[references]), `Missing (%)` = missing_pct, `Heterozygous (%)` = heterozygous_pct) %>%
+        pivot_longer(c(`Missing (%)`, `Heterozygous (%)`)) %>%
+        ggplot(aes(value, sample, colour = reference)) +
+        geom_point(size = 1.5, alpha = 0.8) +
+        facet_wrap(~ factor(name, levels = c("Missing (%)", "Heterozygous (%)")), scales = "free_x") +
+        scale_colour_manual(values = setNames(PALETTE[c(1, 2, 3)], REFERENCE_LABELS[c("mock", "draft", "genome")]), name = NULL) +
+        labs(x = NULL, y = NULL) +
+        theme_report() +
+        library_axis(length(sample_names())),
+      "samples", "Missing and heterozygous genotypes of each sample. A sample with far more heterozygotes than the others may be a mixture of two, and one with far fewer is inbred, or has too few reads.",
+      height = rows_height(length(sample_names()))
+    )
+    if (!is.null(reads)) {
+      show_figure(
+        ggplot(filter(per_sample, reference == "mock"), aes(reads / 1e6, missing_pct)) +
+          geom_point(colour = PALETTE[[1]], size = 1.6) +
+          labs(x = "Reads on the mock reference (million)", y = "Missing genotypes (%)") +
+          theme_report(),
+        "missing_by_reads", "Missing genotypes by the number of reads. If the curve still falls at the right end, more sequencing would give more genotypes.", height = 2.8
+      )
+    }
+  }
+})
+```
+
+```{r similarity}
+section("How similar the samples are", {
+  if (!is.null(main) && nrow(main$sites) > 1 && ncol(main$genotypes) > 2) {
+    genotypes <- main$genotypes
+    shared <- identity_by_state(genotypes)
+    long <- as_tibble(as.data.frame(as.table(shared), stringsAsFactors = FALSE)) %>% setNames(c("a", "b", "similarity"))
+    write_tsv(long, file.path(ctx$tables, "similarity.tsv"))
+    order <- if (all(is.finite(shared))) hclust(as.dist(1 - shared), method = "average")$order else seq_len(ncol(shared))
+    show_figure(
+      ggplot(long, aes(factor(a, levels = colnames(shared)[order]), factor(b, levels = rev(colnames(shared)[order])), fill = similarity)) +
+        geom_tile() +
+        scale_fill_viridis_c(name = "Shared alleles") +
+        labs(x = NULL, y = NULL) +
+        theme_report() +
+        theme(legend.key.width = unit(1, "cm"), axis.text.x = if (ncol(shared) > 60) element_blank() else element_text(angle = 90, hjust = 1, vjust = 0.5)) +
+        library_axis(ncol(shared)),
+      "similarity", "The share of alleles that two samples have in common, at the variants of the mock reference where both have a genotype. Similar samples are next to each other.", width = 5.5, height = max(3.5, rows_height(ncol(shared), 0.17, 2))
+    )
+    pairs <- long %>% filter(match(a, colnames(shared)) < match(b, colnames(shared)), is.finite(similarity)) %>% arrange(desc(similarity))
+    same <- filter(pairs, similarity > 0.95)
+    if (nrow(same) > 0) {
+      show_table(same %>% transmute(`Sample 1` = a, `Sample 2` = b, `Shared alleles` = fmt_pct(100 * similarity)), "Pairs of samples with more than 95% of their alleles in common. They may be the same individual, clones or inbred lines", "identical_samples", export = same, max_rows = 20)
+    } else {
+      para("No two samples share more than 95% of their alleles. The most similar ones are `", pairs$a[[1]], "` and `", pairs$b[[1]], "` with ", fmt_pct(100 * pairs$similarity[[1]]), ".")
+    }
+    pca <- genotype_pca(genotypes)
+    if (!is.null(pca)) {
+      groups <- sheet_column("group")
+      points <- pca$samples %>% mutate(group = if (is.null(groups)) "all samples" else groups[sample])
+      write_tsv(points, file.path(ctx$tables, "principal_components.tsv"))
+      label <- function(i) paste0("Component ", i, " (", fmt_pct(pca$explained_pct[[i]]), " of the variation)")
+      figure <- ggplot(points, aes(PC1, PC2, colour = group)) +
+        geom_point(size = 1.8) +
+        scale_colour_manual(values = if (is.null(groups)) c(`all samples` = PALETTE[[1]]) else category_colours(unique(points$group)), name = NULL) +
+        labs(x = label(1), y = label(2)) +
+        theme_report()
+      if (is.null(groups)) figure <- figure + theme(legend.position = "none")
+      if (nrow(points) <= 40) figure <- figure + geom_text(aes(label = sample), size = 2, vjust = -0.8, show.legend = FALSE)
+      show_figure(
+        figure, "principal_components",
+        paste0("Principal components of the genotypes at ", fmt_int(pca$sites), " variants of the mock reference.", if (is.null(groups)) " Add a column group to the sample sheet, and the samples get its colours." else ""), height = 3.8
+      )
+    }
+  } else {
+    para("This section needs at least three samples and two variants in the mock reference.")
+  }
+})
+```
+
+```{r cases}
+status <- sheet_column("casecontrol")
+if (!is.null(status)) {
+  section("Cases and controls", {
+    cases <- names(status)[status == "case"]
+    controls <- names(status)[status == "control"]
+    limits <- c(settings$case_control$max_wrong_cases %||% 2, settings$case_control$max_wrong_controls %||% 5)
+    if (length(cases) == 0 || length(controls) == 0) {
+      para("The column `casecontrol` of the sample sheet has no sample with `case`, or none with `control`.")
+    } else {
+      para("This looks for variants where the cases have one allele twice and the controls the other one, as for a mutation that causes a recessive disease. ", plural(length(cases), "case"), " and ", plural(length(controls), "control"),
+           " are compared. Up to ", limits[[1]], " cases and ", limits[[2]], " controls may have another genotype, and a missing genotype counts as fitting.")
+      para("**A locus that separates the groups perfectly can be missing here.** GBS-SNP-CROP only finds a variant if at least one sample has reads of both alleles. See Known problems in `docs/10-Troubleshooting.md`.")
+      if (limits[[1]] >= length(cases) || limits[[2]] >= length(controls)) {
+        para("**These limits are too wide for so few samples**, as a whole group may have the wrong genotype. Lower `call: case_control` in `config/params.yaml`.")
+      }
+      found <- map_dfr(names(variants), function(one) {
+        sites <- variants[[one]]$sites
+        separating_sites(variants[[one]]$genotypes, cases, controls, limits[[1]], limits[[2]]) %>%
+          mutate(reference = one, sequence = sites$sequence[row], position = sites$position[row])
+      })
+      if (nrow(found) == 0) {
+        para("No variant separates the two groups.")
+      } else {
+        found <- found %>% arrange(match(reference, references), wrong_cases + wrong_controls, missing)
+        show_table(
+          found %>% transmute(Reference = REFERENCE_LABELS[reference], Sequence = sequence, Position = fmt_int(position), `Cases have` = paste("the", in_cases, "allele"), `Other cases` = wrong_cases, `Other controls` = wrong_controls, Missing = missing),
+          "Variants that separate cases and controls. Other cases and Other controls have a genotype that doesn't fit", "cases_and_controls", export = select(found, -row), max_rows = 40
+        )
+      }
+    }
+  })
+}
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  crop <- settings$gbs_snp_crop
+  para(
+    "> Variants were called with ", tv("GBS-SNP-CROP"), " from pileups of ", tv("SAMtools"), " (mpileup -Q ", settings$samtools$min_base_quality, " -q ", settings$samtools$min_mapq, " ", settings$samtools$extra, "). ",
+    "Homozygotes needed ", crop$min_depth_homozygote, " reads without another allele, or ", crop$min_depth_homozygote_one_alt, " with one read of it, and heterozygotes ", crop$min_depth_heterozygote, " reads of each allele. ",
+    "Variants were kept if more than ", fmt_pct(100 * crop$min_call_rate, 0), " of the samples had a genotype, with a mean depth of ", crop$min_mean_depth, " to ", crop$max_mean_depth,
+    ", an alternative strength of ", crop$min_alt_strength, " and an allele ratio of ", crop$min_allele_ratio, "."
+  )
+})
+```
+
+```{r end}
+report_end(c(
+  vcf = "The variants and genotypes, with and without the filters", gbs_snp_crop = "Counted bases at the candidate positions, and the genotypes as tables",
+  flanks = "The surroundings of the variants", samtools = "Logs"
+))
+```

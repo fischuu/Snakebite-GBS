@@ -1,0 +1,67 @@
+# The resource sets of config.yaml that each rule tries, in this order: a job that fails is started again with the next
+# set. Rules that aren't listed try small, medium and large. One set means no retry.
+helpers__fastqc: small, part_large
+helpers__samtools__faidx_fa: small, medium
+helpers__samtools__faidx_fagz: small, medium
+helpers__samtools__flagstats_cram: small, medium
+helpers__samtools__idxstats_cram: small, medium
+helpers__samtools__index_bam: medium, large
+helpers__samtools__index_cram: small, medium
+
+reads__link__run: small, medium
+reads__merge__run: small, part_large
+
+reference__genome__prepare: small, part_large
+reference__digest__run: part, part_large
+
+preprocess__cutadapt__run: part, part_large
+preprocess__trimmomatic__adapters: small, medium
+preprocess__trimmomatic__run: part_large, medium
+preprocess__merge__run: small, part_large
+preprocess__multiqc__run: small, part_large
+preprocess__fastx__mask: small, part_large
+
+mock__gbs_snp_crop__samples: small, medium
+mock__gbs_snp_crop__cluster: medium, large, longrun
+mock__refine__run: part, part_large
+
+align__bwa__index: part_large, medium
+align__bwa__map: part_large, medium, large
+
+call__samtools__pileup: part, part_large
+call__gbs_snp_crop__count: part, part_large
+call__gbs_snp_crop__positions: part, part_large
+call__gbs_snp_crop__split: small, medium
+call__gbs_snp_crop__matrix: part_large, medium, large
+call__gbs_snp_crop__concat: small, medium
+call__gbs_snp_crop__filter: part, part_large
+call__vcf__write: small, part_large
+call__flanks__extract: small, part_large
+
+compare__minimap2__map: part_large, medium
+compare__minimap2__stats: part, part_large
+compare__loci__run: part, part_large
+compare__stringtie__assemble: part_large, medium
+compare__stringtie__merge: part, part_large
+compare__read_ends__run: part, part_large
+compare__subread__count: part_large, medium
+compare__variants__map: part_large, medium
+compare__similarity__table: small, medium
+compare__transanno__align: part_large, medium
+compare__transanno__lift: part, part_large
+
+genotype__reference__prepare: small, medium
+genotype__bcftools__positions: small, medium
+genotype__bcftools__call: part, part_large
+genotype__bcftools__merge: part, part_large
+
+report__align: small, medium
+report__call: small, medium
+report__compare: small, medium
+report__genotype: small, medium
+report__mock: small, medium
+report__preprocess: small, medium
+report__reads: small, medium
+report__reference: small, medium
+
+test_error: small  # Is meant to fail

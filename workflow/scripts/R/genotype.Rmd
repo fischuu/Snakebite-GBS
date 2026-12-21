@@ -1,0 +1,84 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: genotype"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("genotype")
+
+calls <- load_tool("bcftools", {
+  file <- p("results", "genotype", "vcf", "genotypes.vcf")
+  if (file.exists(file)) read_vcf(file)
+}, NULL)
+wanted <- load_tool("the existing variants", {
+  file <- p("results", "genotype", "bcftools", "positions.bed")
+  if (file.exists(file)) read_tsv(file, col_names = c("sequence", "start", "end"), col_types = "cdd", progress = FALSE) else tibble()
+})
+coverage <- load_tool("samtools idxstats", read_coverage("existing"), NULL)
+```
+
+```{r brief}
+section("Results in brief", {
+  if (is.null(calls)) {
+    no_output("bcftools", "results/genotype/vcf/")
+  } else {
+    missing <- 100 * colMeans(is.na(calls$genotypes))
+    para(
+      "Of the ", fmt_int(nrow(wanted)), " variants of the earlier project, **", fmt_int(nrow(calls$sites)), "** have reads in at least one of the ", plural(length(sample_names()), "sample"),
+      ". At these, a sample has no genotype at ", fmt_pct(mean(missing)), " on average."
+    )
+    poor <- names(missing)[missing > 50]
+    if (length(poor) > 0) para("**More than half of the genotypes are missing** in ", paste0("`", poor, "`", collapse = ", "), ".")
+    para("The genotypes are in `results/genotype/vcf/genotypes.vcf`. It also has positions where no sample differs from the mock reference.")
+  }
+})
+```
+
+```{r samples}
+section("Each sample", {
+  if (!is.null(calls)) {
+    genotypes <- calls$genotypes
+    table <- tibble(
+      sample = colnames(genotypes), missing_pct = 100 * colMeans(is.na(genotypes)), reference = colSums(genotypes == 0, na.rm = TRUE),
+      heterozygous = colSums(genotypes == 1, na.rm = TRUE), alternative = colSums(genotypes == 2, na.rm = TRUE)
+    )
+    if (!is.null(coverage)) table <- mutate(table, reads = colSums(coverage$reads)[sample], loci_pct = 100 * colMeans(coverage$reads > 0)[sample]) else table <- mutate(table, reads = NA_real_, loci_pct = NA_real_)
+    show_table(
+      table %>% transmute(
+        Sample = sample, `Mapped reads` = fmt_int(reads), `Loci with reads` = fmt_pct(loci_pct), `Twice the reference allele` = fmt_int(reference), Heterozygous = fmt_int(heterozygous),
+        `Twice the other allele` = fmt_int(alternative), Missing = fmt_pct(missing_pct)
+      ),
+      "Reads on the existing mock reference, and the genotypes of each sample", "samples", export = table, max_rows = 60
+    )
+    show_figure(
+      table %>% transmute(sample = sample_factor(sample), `Twice the reference allele` = reference, Heterozygous = heterozygous, `Twice the other allele` = alternative) %>% pivot_longer(-sample) %>%
+        ggplot(aes(value, sample, fill = factor(name, levels = c("Twice the other allele", "Heterozygous", "Twice the reference allele")))) +
+        geom_col() +
+        scale_fill_manual(values = c(`Twice the reference allele` = PALETTE[[5]], Heterozygous = PALETTE[[2]], `Twice the other allele` = PALETTE[[1]]), name = NULL, guide = guide_legend(reverse = TRUE)) +
+        labs(x = "Variants", y = NULL) +
+        theme_report() +
+        library_axis(nrow(table)),
+      "samples", "Genotypes of each sample at the existing variants. What is missing to the longest bar has no reads.", height = rows_height(nrow(table))
+    )
+  }
+})
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  para(
+    "> The trimmed reads were mapped with ", tv("BWA"), " mem to the mock reference of an earlier project. The genotypes at ", fmt_int(nrow(wanted)), " variants of that project were called with ", tv("SAMtools"), " mpileup and ", tv("BCFtools"),
+    " call with the consensus caller (-c), for each sample by itself, and then merged."
+  )
+})
+```
+
+```{r end}
+report_end(c(vcf = "The genotypes of all samples", bcftools = "The genotypes of each sample, and the positions", reference = "The existing mock reference, or a link to it, with its index"))
+```

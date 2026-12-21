@@ -1,0 +1,99 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: reference"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("reference")
+
+sequences <- load_tool("samtools faidx", {
+  file <- p("results", "reference", "genome", "genome.fa.fai")
+  if (file.exists(file)) read_tsv(file, col_names = c("name", "length", "offset", "width", "bytes"), col_types = "cdddd", progress = FALSE) else tibble()
+})
+fragments <- load_tool("the digestion", {
+  file <- p("results", "reference", "digest", "fragments.tsv")
+  if (file.exists(file)) read_table_quiet(file, col_types = "ccdcc") else tibble()
+})
+KINDS <- c(AB = "Both enzymes", BA = "Both enzymes", AA = "Only the first enzyme", BB = "Only the second enzyme", end = "End of a sequence")
+limits <- c(ctx$config$min_fragment_length, ctx$config$max_fragment_length)
+selected <- if (nrow(fragments) > 0) filter(fragments, selected == "yes") else tibble()
+```
+
+```{r brief}
+section("Results in brief", {
+  if (nrow(fragments) == 0) {
+    no_output("the digestion", "results/reference/digest/")
+  } else {
+    para(
+      "The genome has **", fmt_bp(sum(sequences$length)), "** in ", plural(nrow(sequences), "sequence"), ". The enzymes with the sites ", ctx$config$enzyme_1, " and ", ctx$config$enzyme_2,
+      " cut it into ", fmt_int(nrow(fragments)), " fragments. **", fmt_int(nrow(selected)), "** of them have a site of each enzyme and a length of ", limits[[1]], " to ", limits[[2]],
+      " bp, so this many loci are expected in the library. They cover ", fmt_pct(100 * sum(selected$length) / sum(sequences$length), 2), " of the genome."
+    )
+    para("For a depth of 20 reads at each locus, one sample needs about ", fmt_int(20 * nrow(selected)), if (paired()) " read pairs" else " reads", ", if every fragment is sequenced equally often. The report of the module align shows how unequal they really are.")
+  }
+})
+```
+
+```{r genome}
+section("The genome", {
+  if (nrow(sequences) > 0) {
+    stats <- length_stats(sequences$length)
+    show_table(
+      stats %>% transmute(Sequences = fmt_int(contigs), Total = fmt_bp(total_bp), Longest = fmt_bp(longest), N50 = fmt_bp(N50), `At least 50 kb` = fmt_int(contigs_ge_50kb)),
+      "The reference genome", "genome", export = stats
+    )
+  }
+})
+```
+
+```{r digest}
+section("The predicted fragments", {
+  if (nrow(fragments) > 0) {
+    table <- fragments %>%
+      mutate(kind = factor(KINDS[kind], levels = unique(KINDS))) %>%
+      group_by(kind) %>%
+      summarise(fragments = n(), median_length = median(length), in_size = sum(length >= limits[[1]] & length <= limits[[2]]), chosen = sum(selected == "yes"), .groups = "drop")
+    show_table(
+      table %>% transmute(`Cut by` = kind, Fragments = fmt_int(fragments), `Median length` = fmt_bp(median_length), `With the right length` = fmt_int(in_size), Selected = fmt_int(chosen)),
+      "All fragments, by the enzymes that cut their two ends. Only those with both enzymes get both adapters, and can be sequenced", "fragments", export = table
+    )
+    binned <- fragments %>%
+      filter(kind %in% c("AB", "BA"), length <= 2000) %>%
+      count(length = 25 * (length %/% 25) + 12.5, chosen = ifelse(selected == "yes", "Selected", "Too short or too long"))
+    write_tsv(binned, file.path(ctx$tables, "fragment_lengths.tsv"))
+    show_figure(
+      ggplot(binned, aes(length, n, fill = chosen)) +
+        geom_col(width = 25) +
+        scale_fill_manual(values = c(Selected = PALETTE[[3]], `Too short or too long` = "grey70"), name = NULL) +
+        labs(x = "Length of the fragment (bp)", y = "Fragments") +
+        theme_report(),
+      "fragment_lengths", "Lengths of the fragments with a site of each enzyme, up to 2,000 bp. If the number of loci is too high or too low for your sequencing, this shows what another size selection would give."
+    )
+    per_sequence <- selected %>% count(sequence, name = "selected") %>% right_join(transmute(sequences, sequence = name, length), by = "sequence") %>%
+      mutate(selected = coalesce(selected, 0L), per_mb = 1e6 * selected / length) %>% arrange(desc(length))
+    show_table(
+      per_sequence %>% transmute(Sequence = sequence, Length = fmt_bp(length), `Selected fragments` = fmt_int(selected), `Per Mb` = fmt_num(per_mb)),
+      "Selected fragments on the longest sequences of the genome", "fragments_per_sequence", export = per_sequence, max_rows = 40
+    )
+  }
+})
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  para(
+    "> The reference genome was digested *in silico* with the recognition sites ", ctx$config$enzyme_1, " and ", ctx$config$enzyme_2, ", following the method of the R package SimRAD (Lepais and Weir, 2014). ",
+    "Fragments with a site of each enzyme and a length of ", limits[[1]], " to ", limits[[2]], " bp were selected."
+  )
+})
+```
+
+```{r end}
+report_end(c(genome = "The genome, or a link to it, with its index", digest = "All predicted fragments, the selected ones, and a table of them"))
+```

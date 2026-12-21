@@ -1,0 +1,27 @@
+module	tool	image_key	version_name	purpose	citation
+all	Snakemake		snakemake	Workflow management	Mölder F, et al. (2021). Sustainable data analysis with Snakemake. F1000Research. https://doi.org/10.12688/f1000research.29032.2
+all	R	report	R	Making this report	
+reads	FastQC	helpers	fastqc	Quality control of the raw reads	Andrews S. FastQC: a quality control tool for high throughput sequence data. https://www.bioinformatics.babraham.ac.uk/projects/fastqc/
+reference	Python	python	python	Predicted fragments of the genome	The script follows the R package SimRAD: Lepais O, Weir JT (2014). SimRAD: an R package for simulation-based prediction of the number of loci expected in RADseq and similar genotyping by sequencing approaches. Molecular Ecology Resources 14:1314-1321. https://doi.org/10.1111/1755-0998.12273
+reference	SAMtools	helpers	samtools	Index of the genome	Danecek P, et al. (2021). Twelve years of SAMtools and BCFtools. GigaScience 10:giab008. https://doi.org/10.1093/gigascience/giab008
+preprocess	cutadapt	cutadapt	cutadapt	Removal of the enzyme sites	Martin M (2011). Cutadapt removes adapter sequences from high-throughput sequencing reads. EMBnet.journal 17:10-12. https://doi.org/10.14806/ej.17.1.200
+preprocess	Trimmomatic	gbs	trimmomatic	Removal of adapters and poor bases	Bolger AM, Lohse M, Usadel B (2014). Trimmomatic: a flexible trimmer for Illumina sequence data. Bioinformatics 30:2114-2120. https://doi.org/10.1093/bioinformatics/btu170
+preprocess	FastQC	helpers	fastqc	Quality control of the trimmed reads	Andrews S. FastQC: a quality control tool for high throughput sequence data. https://www.bioinformatics.babraham.ac.uk/projects/fastqc/
+preprocess	MultiQC	multiqc	multiqc	Summary of all quality reports	Ewels P, et al. (2016). MultiQC: summarize analysis results for multiple tools and samples in a single report. Bioinformatics 32:3047-3048. https://doi.org/10.1093/bioinformatics/btw354
+mock	GBS-SNP-CROP	gbs	gbs-snp-crop	Draft of the mock reference	Melo ATO, Bartaula R, Hale I (2016). GBS-SNP-CROP: a reference-optional pipeline for SNP discovery and plant germplasm characterization using variable length, paired-end genotyping-by-sequencing data. BMC Bioinformatics 17:29. https://doi.org/10.1186/s12859-016-0879-y
+mock	PEAR	gbs	pear	Merging of read pairs	Zhang J, et al. (2014). PEAR: a fast and accurate Illumina Paired-End reAd mergeR. Bioinformatics 30:614-620. https://doi.org/10.1093/bioinformatics/btt593
+mock	VSEARCH	gbs	vsearch	Clustering of the fragments	Rognes T, et al. (2016). VSEARCH: a versatile open source tool for metagenomics. PeerJ 4:e2584. https://doi.org/10.7717/peerj.2584
+mock	Python	python	python	Choice of the clusters	
+align	BWA	gbs	bwa	Mapping of the reads	Li H, Durbin R (2009). Fast and accurate short read alignment with Burrows-Wheeler transform. Bioinformatics 25:1754-1760. https://doi.org/10.1093/bioinformatics/btp324
+align	SAMtools	gbs	samtools	Filtering, sorting and statistics	Danecek P, et al. (2021). Twelve years of SAMtools and BCFtools. GigaScience 10:giab008. https://doi.org/10.1093/gigascience/giab008
+call	SAMtools	gbs	samtools	Pileups	Danecek P, et al. (2021). Twelve years of SAMtools and BCFtools. GigaScience 10:giab008. https://doi.org/10.1093/gigascience/giab008
+call	GBS-SNP-CROP	gbs	gbs-snp-crop	Variants and genotypes	Melo ATO, Bartaula R, Hale I (2016). GBS-SNP-CROP: a reference-optional pipeline for SNP discovery and plant germplasm characterization using variable length, paired-end genotyping-by-sequencing data. BMC Bioinformatics 17:29. https://doi.org/10.1186/s12859-016-0879-y
+compare	minimap2	minimap2	minimap2	Clusters in the genome	Li H (2018). Minimap2: pairwise alignment for nucleotide sequences. Bioinformatics 34:3094-3100. https://doi.org/10.1093/bioinformatics/bty191
+compare	BEDTools	gbs	bedtools	Places and the bases next to them	Quinlan AR, Hall IM (2010). BEDTools: a flexible suite of utilities for comparing genomic features. Bioinformatics 26:841-842. https://doi.org/10.1093/bioinformatics/btq033
+compare	StringTie	stringtie	stringtie	Loci of each sample in the genome	Kovaka S, et al. (2019). Transcriptome assembly from long-read RNA-seq alignments with StringTie2. Genome Biology 20:278. https://doi.org/10.1186/s13059-019-1910-1
+compare	featureCounts	subread	subread	Reads of each sample at the loci	Liao Y, Smyth GK, Shi W (2014). featureCounts: an efficient general purpose program for assigning sequence reads to genomic features. Bioinformatics 30:923-930. https://doi.org/10.1093/bioinformatics/btt656
+compare	BWA	gbs	bwa	Variants in the genome	Li H, Durbin R (2009). Fast and accurate short read alignment with Burrows-Wheeler transform. Bioinformatics 25:1754-1760. https://doi.org/10.1093/bioinformatics/btp324
+compare	Python	python	python	Table of the main numbers	
+genotype	BWA	gbs	bwa	Mapping of the reads	Li H, Durbin R (2009). Fast and accurate short read alignment with Burrows-Wheeler transform. Bioinformatics 25:1754-1760. https://doi.org/10.1093/bioinformatics/btp324
+genotype	SAMtools	samtools	samtools	Pileups	Danecek P, et al. (2021). Twelve years of SAMtools and BCFtools. GigaScience 10:giab008. https://doi.org/10.1093/gigascience/giab008
+genotype	BCFtools	samtools	bcftools	Genotypes at the existing variants	Danecek P, et al. (2021). Twelve years of SAMtools and BCFtools. GigaScience 10:giab008. https://doi.org/10.1093/gigascience/giab008

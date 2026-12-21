@@ -1,0 +1,199 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: preprocess"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("preprocess")
+
+unit <- if (paired()) "read pairs" else "reads"
+logs_of <- function(tool) {
+  files <- setNames(p("results", "preprocess", tool, paste0(libraries(), ".log")), libraries())
+  files[file.exists(files)]
+}
+cut <- load_tool("cutadapt", map_dfr(logs_of("cutadapt"), read_cutadapt, .id = "library"))
+trimmed <- load_tool("Trimmomatic", map_dfr(logs_of("trimmomatic"), read_trimmomatic, .id = "library"))
+
+qc_files <- crossing(sample = sample_names(), end = if (paired()) 1:2 else 1) %>%
+  mutate(file = paste0(sample, "_", end), zip = p("results", "preprocess", "merge", paste0(file, "_fastqc.zip"))) %>%
+  filter(file.exists(zip)) %>%
+  arrange(match(sample, sample_names()), end)
+qc <- load_tool("FastQC", setNames(map(qc_files$zip, read_fastqc), qc_files$file), list())
+per_file <- if (length(qc) > 0) bind_cols(select(qc_files, sample, end, file), map_dfr(qc, fastqc_summary)) else tibble()
+per_sample <- if (nrow(per_file) > 0) {
+  per_file %>%
+    group_by(sample) %>%
+    summarise(reads = reads[[1]], bases = sum(bases), gc_pct = mean(gc_pct), mean_quality = mean(mean_quality), reads_q30_pct = mean(reads_q30_pct),
+              deduplicated_pct = mean(deduplicated_pct), max_adapter_pct = max(max_adapter_pct), .groups = "drop") %>%
+    arrange(match(sample, sample_names()))
+} else {
+  tibble()
+}
+```
+
+```{r brief}
+section("Results in brief", {
+  if (nrow(trimmed) == 0) {
+    no_output("Trimmomatic", "results/preprocess/trimmomatic/")
+  } else {
+    kept <- 100 * trimmed$kept / trimmed$input
+    para(
+      "From **", fmt_int(sum(trimmed$input)), " raw ", unit, "**, trimming kept **", fmt_int(sum(trimmed$kept)), "** (", fmt_pct(100 * sum(trimmed$kept) / sum(trimmed$input)),
+      "). Per library, between ", fmt_pct(min(kept)), " and ", fmt_pct(max(kept)), " were kept."
+    )
+    if (nrow(cut) > 0) {
+      share <- 100 * cut$site_1 / cut$reads
+      para(
+        "The site of the first enzyme (", ctx$config$enzyme_1, ") was in ", fmt_pct(mean(share)), " of the forward reads",
+        if (paired()) paste0(", and the one of the second enzyme (", ctx$config$enzyme_2, ") in ", fmt_pct(mean(100 * cut$site_2 / cut$reads)), " of the reverse reads"), "."
+      )
+      if (mean(share) < 50) {
+        para("**Most reads don't have the site.** Check `enzyme_1` and `enzyme_2` in `config/config.yaml`. Some sequencing centres also remove the sites before they deliver the reads.")
+      }
+    }
+    if (nrow(per_sample) > 0) {
+      low <- filter(per_sample, reads < 0.25 * median(reads))
+      if (nrow(low) > 0) {
+        para("**Few reads:** ", paste0("`", low$sample, "`", collapse = ", "), " has less than a quarter of the median number of ", unit,
+             ". Such samples often have no genotype at many variants, and they count in `min_call_rate`, so they can cost variants in all others.")
+      }
+    }
+  }
+})
+```
+
+```{r libraries}
+section("What happened to the reads", {
+  if (nrow(trimmed) > 0) {
+    both <- left_join(trimmed, if (nrow(cut) > 0) cut else tibble(library = character(0), reads = 0, site_1 = 0, site_2 = 0, bases = 0, bases_kept = 0), by = "library")
+    table <- both %>% transmute(
+      Library = library, Raw = fmt_int(input), `With site 1` = fmt_pct(100 * site_1 / reads), `With site 2` = fmt_pct(100 * site_2 / reads),
+      Kept = fmt_int(kept), `Kept (%)` = fmt_pct(100 * kept / input), `Only forward` = fmt_int(forward_only), `Only reverse` = fmt_int(reverse_only), Removed = fmt_int(dropped)
+    )
+    if (!paired()) table <- select(table, -`With site 2`, -`Only forward`, -`Only reverse`)
+    show_table(
+      table,
+      paste0("The ", unit, " of each library. cutadapt removes the recognition sites, and Trimmomatic adapters and poor bases",
+             if (paired()) ". If one read of a pair is removed, the other one isn't used either, and is kept in a file of its own" else ""),
+      "libraries", export = both, max_rows = 60
+    )
+    long <- trimmed %>%
+      transmute(library = factor(library, levels = rev(libraries())), Kept = kept / input, `Lost their mate` = (forward_only + reverse_only) / input, Removed = dropped / input) %>%
+      pivot_longer(-library) %>%
+      mutate(name = factor(name, levels = c("Removed", "Lost their mate", "Kept")))
+    if (!paired()) long <- filter(long, name != "Lost their mate")
+    show_figure(
+      ggplot(long, aes(100 * value, library, fill = name)) +
+        geom_col() +
+        scale_fill_manual(values = c(Kept = "#009E73", `Lost their mate` = "#E69F00", Removed = "#D55E00"), name = NULL, guide = guide_legend(reverse = TRUE)) +
+        labs(x = paste0("Share of the raw ", unit, " (%)"), y = NULL) +
+        theme_report() +
+        library_axis(nrow(trimmed)),
+      "read_fates", paste0("What happened to the raw ", unit, " of each library."), height = rows_height(nrow(trimmed))
+    )
+  }
+})
+```
+
+```{r samples}
+section("The trimmed reads of each sample", {
+  if (nrow(per_sample) == 0) {
+    no_output("FastQC", "results/preprocess/merge/")
+  } else {
+    para("These reads are in `results/preprocess/merge/`, with the libraries of each sample in one file. All other modules start from them.")
+    show_table(
+      per_sample %>% transmute(
+        Sample = sample, !!(if (paired()) "Read pairs" else "Reads") := fmt_int(reads), Bases = fmt_bp(bases), GC = fmt_pct(gc_pct, 0), `Mean Q` = fmt_num(mean_quality),
+        `Reads >= Q30` = fmt_pct(reads_q30_pct), Different = fmt_pct(deduplicated_pct), `Adapter max.` = fmt_pct(max_adapter_pct, 2)
+      ),
+      "Trimmed reads per sample, from FastQC. Different is the share of reads that would be left without copies of the same read. It should be low here, as every sample has many reads from each fragment, and a high value means few reads per fragment",
+      "samples", export = per_sample, max_rows = 60
+    )
+    show_figure(
+      ggplot(per_sample, aes(reads / 1e6, sample_factor(sample))) +
+        geom_col(fill = PALETTE[[1]]) +
+        geom_vline(xintercept = median(per_sample$reads) / 1e6, linetype = "dashed", colour = "grey40") +
+        labs(x = paste0(if (paired()) "Read pairs" else "Reads", " (million)"), y = NULL) +
+        theme_report() +
+        library_axis(nrow(per_sample)),
+      "reads_per_sample", "Trimmed reads of each sample. The dashed line is the median.", height = rows_height(nrow(per_sample))
+    )
+  }
+})
+```
+
+```{r quality}
+section("Quality before and after trimming", {
+  if (length(qc) > 0) {
+    status <- map_dfr(names(qc), ~ mutate(qc[[.x]]$status, file = .x))
+    status$file <- factor(status$file, levels = rev(names(qc)))
+    write_tsv(status, file.path(ctx$tables, "fastqc_status.tsv"))
+    show_figure(fastqc_status_plot(status), "fastqc_status", "Results of FastQC's checks for the trimmed reads.", height = rows_height(length(qc), 0.17, 2.2))
+    fastqc_notes()
+
+    position <- function(x) map_dbl(strsplit(x, "-"), ~ mean(as.numeric(.x)))
+    curve <- function(zip, file, stage) {
+      table <- read_fastqc(zip)$per_base
+      tibble(file = file, stage = stage, position = position(table$Base), mean_quality = as.numeric(table$Mean), read = ifelse(grepl("_1$", file), "Forward reads", "Reverse reads"))
+    }
+    raw <- crossing(library = libraries(), end = if (paired()) 1:2 else 1) %>% mutate(file = paste0(library, "_", end), zip = p("results", "reads", paste0(file, "_fastqc.zip"))) %>% filter(file.exists(zip))
+    curves <- bind_rows(map2_dfr(raw$zip, raw$file, curve, stage = "Raw"), map2_dfr(qc_files$zip, qc_files$file, curve, stage = "Trimmed"))
+    write_tsv(curves, file.path(ctx$tables, "quality_per_position.tsv"))
+    show_figure(
+      ggplot(curves, aes(position, mean_quality, group = interaction(file, stage), colour = stage)) +
+        geom_line(alpha = 0.6, linewidth = 0.3) +
+        scale_colour_manual(values = c(Raw = PALETTE[[2]], Trimmed = PALETTE[[1]]), name = NULL) +
+        facet_wrap(~read) +
+        labs(x = "Position in read (bp)", y = "Mean base quality (Phred)") +
+        theme_report(),
+      "quality_per_position", "Mean base quality along the reads, one line per library before trimming and one per sample after it."
+    )
+    lengths <- map_dfr(names(qc), function(name) {
+      table <- qc[[name]]$lengths
+      counts <- as.numeric(table$Count)
+      tibble(file = name, length = position(table$Length), share = 100 * counts / sum(counts), read = ifelse(grepl("_1$", name), "Forward reads", "Reverse reads"))
+    })
+    write_tsv(lengths, file.path(ctx$tables, "length_of_trimmed_reads.tsv"))
+    show_figure(
+      ggplot(lengths, aes(length, share, group = file)) +
+        geom_line(colour = PALETTE[[3]], alpha = 0.6, linewidth = 0.3) +
+        facet_wrap(~read) +
+        labs(x = "Length of the trimmed reads (bp)", y = "Reads (%)") +
+        theme_report(),
+      "length_of_trimmed_reads",
+      if (paired()) {
+        long <- ctx$params$mock$gbs_snp_crop$read_length
+        paste0("Lengths after trimming, one line per sample. Pairs that don't overlap only go into the mock reference if the forward read has at least ", long - 19,
+               " bp and the reverse read ", long - 5, " bp (read_length in config/params.yaml).")
+      } else {
+        "Lengths after trimming, one line per sample."
+      },
+      height = 2.8
+    )
+  }
+})
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  settings <- ctx$params$preprocess$trimmomatic
+  para(
+    "> Recognition sites (", ctx$config$enzyme_1, if (paired()) paste0(" in forward and ", ctx$config$enzyme_2, " in reverse reads"), ") and the bases in front of them were removed with ", tv("cutadapt"),
+    ". Adapters and bases of low quality were removed with ", tv("Trimmomatic"), " (MINLEN:", settings$min_length, " ILLUMINACLIP:", settings$illuminaclip, " LEADING:", settings$leading,
+    " SLIDINGWINDOW:", settings$sliding_window, " TRAILING:", settings$trailing, "). The quality was assessed with ", tv("FastQC"), " and ", tv("MultiQC"), "."
+  )
+})
+```
+
+```{r end}
+report_end(c(
+  merge = "Trimmed reads of each sample, with FastQC", trimmomatic = "Reads without their mate, and logs", cutadapt = "Logs",
+  multiqc = "One page with the quality of all reads", fastx = "Raw reads with masked bases, only made if asked for"
+))
+```

@@ -1,0 +1,6 @@
+# Reference files. All of them can stay empty (""), as the pipeline builds a mock reference from the reads.
+# docs/02-Installation.md has more on them.
+---
+genome: ""  # Reference genome (FASTA, plain or gzipped). With it, variants are also called in the genome, and the modules reference and compare run
+mock_reference: ""  # Mock reference of an earlier project (FASTA), for the module genotype. It needs existing_variants too
+existing_variants: ""  # The variants that were called in this mock reference (VCF, not compressed). The module genotype looks at these in the new samples

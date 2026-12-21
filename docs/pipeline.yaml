@@ -1,0 +1,112 @@
+# What this pipeline is, for people who have to choose one. The website http://snakep.it reads this file, and other tools can.
+#
+# Everything in here is public, also while the repository is private: no names of colleagues, projects or accounts.
+# Text is plain, with `code`, **bold** and [links](https://...) if needed. Paths start in the project folder.
+# Each text stays on one line, however long it is.
+#
+# Not in here, as it is read from the pipeline itself: the version (CHANGELOG), the order of the modules (Snakefile), the tools with
+# their versions and references (workflow/scripts/R/report_tools.tsv and tool_versions.tsv), and the columns of the sample sheet.
+---
+format: 1
+name: GBS
+question: Which genotypes do my samples have, also without a reference genome?
+summary: Genotypes of all samples from GBS or ddRAD reads, in a mock reference that is built from the reads themselves, and in a genome if there is one.
+
+data: [GBS]  # What goes in. One or more of: shotgun metagenome, metatranscriptome, amplicon, whole genome, GBS, RNA-seq, small RNA, long reads
+topics: [variants]  # What comes out. One or more of: data quality, identity, community, function, genomes, variants, expression
+after: []  # Pipelines whose finished project this one needs, by the name of their repository
+
+about:
+  - The reads of a GBS library come from the same small part of the genome in every sample. The pipeline puts similar reads together, takes each group as a piece of a mock reference, and calls the variants in it. It follows GBS-SNP-CROP.
+  - With a reference genome, it calls the variants there too, and shows which part of the genome the mock reference covers and which fragments the enzymes should have given.
+highlights:
+  No genome needed: the mock reference comes from the samples that you choose, and only keeps the pieces that enough samples have.
+  New samples in old variants: samples that come later can be genotyped at exactly the variants of an earlier project.
+  Limits that you can see: the report shows how many pieces would stay with other limits, before you decide.
+not_for:
+  - Whole genomes. Take Snakebite-WGS for them.
+  - Variants where every sample is homozygous. The method only finds a variant if at least one sample has both alleles.
+  - Species with more than two copies of their genome, and pools.
+  - Reads that still have to be sorted into samples.
+
+status:
+  state: simulated data  # One of: in use, first runs, simulated data, in development, moving, retired
+  tested:
+    - Version 0.23 and earlier were in use. Version 0.24 has the same analysis in a new layout, and nobody has run it with real data or on a cluster yet.
+    - With simulated reads of eight samples and the pipeline's own containers, the calls in the genome found every variant that the method can find, and all were right. The mock reference found 87 % of them with paired reads and 86 % with single-end reads, and 2 of its 220 calls with paired reads were wrong. Known problems of the method explain both.
+
+input:
+  - Reads of a library that was cut with two enzymes, paired or single-end, one or several lanes for each sample
+needs:
+  - The recognition sites of both enzymes.
+  - A reference genome is optional. The mock reference and the variants of an earlier project are too.
+
+# One entry for each folder in workflow/rules/. `first: true` marks the results to look at first.
+modules:
+  reads:
+    question: Are the raw reads all right?
+    does: Links the reads under uniform names, and checks them with FastQC.
+    results:
+      - path: results/reads/
+        is: The links, and the report of FastQC next to each
+  reference:
+    question: Which fragments should the library have?
+    does: Cuts the genome with both enzymes in the computer, and selects the fragments with the right length. It runs if you give a genome.
+    results:
+      - path: results/reference/digest/fragments.tsv
+        is: Every fragment with its length, its enzymes, and if it was selected
+  preprocess:
+    question: How much of the reads can be used?
+    does: Removes the recognition sites, the adapters and poor bases, and joins the lanes of each sample.
+    results:
+      - path: results/preprocess/merge/
+        is: The trimmed reads of each sample
+      - path: results/preprocess/multiqc/multiqc_report.html
+        is: All quality reports in one page
+  mock:
+    question: Which pieces of the genome do the samples share?
+    does: Merges the read pairs, clusters them, and keeps the clusters with enough reads in enough samples as the mock reference.
+    results:
+      - path: results/mock/refine/mock_reference.fa
+        is: The mock reference
+        first: true
+      - path: results/mock/refine/clusters.tsv
+        is: The reads and samples of each cluster, and if it was kept
+  align:
+    question: How many reads belong to the mock reference?
+    does: Maps all samples to the mock reference, and to the genome if there is one.
+    results:
+      - path: results/align/bwa/mock/
+        is: The alignments of each sample, and how many reads each cluster has
+  call:
+    question: Where do the samples differ?
+    does: Counts the bases of all samples, chooses the positions that differ, and calls the genotypes.
+    results:
+      - path: results/call/vcf/mock.filtered.vcf
+        is: The genotypes of all samples in the mock reference
+        first: true
+      - path: results/call/vcf/genome.filtered.vcf
+        is: The same in the genome
+        first: true
+      - path: results/call/flanks/mock.fa
+        is: Each variant with the bases around it, such as for primers
+  compare:
+    question: How well does the mock reference fit the genome?
+    does: Looks for the clusters, the reads and the variants in the genome, and for the recognition sites next to them. It runs if you give a genome.
+    results:
+      - path: results/compare/loci/mock.loci.bed
+        is: The places of the genome that the mock reference covers
+      - path: results/compare/variants/mock.bam
+        is: Where the variants of the mock reference are in the genome
+  genotype:
+    question: Which genotypes do new samples have at known variants?
+    does: Genotypes the samples at the variants of an earlier project, in its mock reference. It runs if you give both.
+    results:
+      - path: results/genotype/vcf/genotypes.vcf
+        is: The genotypes at the existing variants
+        first: true
+
+origin:
+  - It extends [GBS-SNP-CROP](https://github.com/halelab/GBS-SNP-CROP) of Melo and colleagues, whose scripts call the variants.
+  - Layout, resource escalation and report code come from [MetaG](https://github.com/fischuu/Snakebite-Holoruminant-MetaG), and so does MetaG's history, which is told there.
+chart: Reads are trimmed and clustered to a mock reference, all samples are mapped to it and their genotypes are called, and each module makes a report. The yellow steps need a genome or the results of an earlier project

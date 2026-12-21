@@ -1,0 +1,28 @@
+# An example for a cluster with SGE, kept from an earlier version of the pipeline and not tested with this one.
+# The rules ask for runtime, mem_mb, cpus_per_task and slurm_partition, which the command below doesn't read yet:
+# adapt it before use. The profile that is tested is Roihu.
+executor: cluster-generic
+# executor: local
+jobs: 5
+# Snakemake decides by the times of the files alone whether an input is new, and not by checksums of files under 1 MB.
+# Snakemake 9 records a job that failed as if it had finished, also the checksums of its inputs. With checksums, it
+# then overlooks a small input that changed, such as a table that an earlier step made new: the next start doesn't
+# run the failed job again, and keeps the old results after it. The price: a file that is written again with the same
+# content makes the jobs that read it run again. Still overlooked after a failed job: a setting or the command of its
+# rule that changed, and an input that became empty. Then start the rule with --forcerun <rule>.
+# The line needs Snakemake 9.0 or newer, as an older one doesn't know it.
+max-checksum-file-size: 0
+default-resources:
+    time: 7200
+    # mem_per_cpu: 4000
+    mem_per_cpu: 10000
+    cpu_per_task: 1
+    # partition: "small"
+    partition: "'long.q'"
+    project: "'project_XXXXXXX'"
+    nvme: 0
+cluster-generic-submit-cmd: "qsub -cwd -l h_rt={resources.time} -l mem_free={resources.mem_per_cpu} -pe smp {resources.cpu_per_task} -q {resources.partition} -A {resources.project} -N job_{jobid}-{rule}"
+# cluster-generic-submit-cmd: "qsub -cwd -l h_rt={resources.time} -l mem_free={resources.mem_per_cpu * resources.cpu_per_task} -pe smp {resources.cpu_per_task} -q {resources.partition} -A {resources.project} -N job_{jobid}-{rule}"
+
+
+# cluster-generic-submit-cmd: "sbatch --time {resources.time} --account={resources.slurm_account} --gres=nvme:{resources.nvme} --job-name='{jobid}-{rule}' --tasks-per-node=1 --cpus-per-task={resources.cpu_per_task} --mem-per-cpu={resources.mem_per_cpu} --partition={resources.partition}"

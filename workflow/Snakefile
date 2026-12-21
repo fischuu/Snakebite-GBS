@@ -1,0 +1,530 @@
+# Main entrypoint of the workflow.
+# Please follow best practices:
+# https://snakemake.readthedocs.io/en/stable/snakefiles/best_practices.html
+
+import pandas as pd
+import yaml
+import os
+import sys
+
+# Debug verbosity, controlled by the run script via `export PIPELINE_DEBUG=1`
+# (defaults to off). Gates both the Snakefile-parse-time debug() calls below
+# and the bash debug() function injected into every rule's shell block, see
+# shell.prefix() further down.
+DEBUG = os.environ.get("PIPELINE_DEBUG", "0") == "1"
+
+import re
+
+
+def get_version_from_changelog(default="XX.XX"):
+    try:
+        # workflow.basedir is the folder containing Snakefile
+        changelog = os.path.abspath(os.path.join(workflow.basedir, "..", "CHANGELOG"))
+
+        with open(changelog) as f:
+            text = f.read()
+
+        # extract major.minor
+        major_minor = re.search(r"Version\s+([0-9]+\.[0-9]+)\.\*:", text)
+        # extract first patch number
+        patch = re.search(r"^\s*([0-9]+):", text, re.MULTILINE)
+
+        if not major_minor or not patch:
+            raise ValueError("Version pattern not found")
+
+        return f"{major_minor.group(1)}.{patch.group(1)}"
+
+    except Exception as e:
+        print(
+            f"[WARN] Could not resolve pipeline version from CHANGELOG "
+            f"({e}); using fallback '{default}'"
+        )
+        return default
+
+
+# set the pipeline version
+version = get_version_from_changelog()
+
+
+def debug(msg):
+    if DEBUG:
+        print(f"[DEBUG] {msg}")
+
+
+debug("Starting workflow setup...")
+debug(f"Workflow version: {version}")
+
+# Load configuration files
+debug("Loading configuration files...")
+
+def read_yaml(path):
+    """The content of a YAML file"""
+    with open(path, "r") as f:
+        return yaml.safe_load(f)
+
+
+def with_defaults(own, default, path="", open_=()):
+    """A project's settings, completed by the pipeline's own where the project has none
+
+    A project keeps its copy of config/ when the pipeline is updated, so it lacks every setting that came later.
+    Returns the completed settings, the names of those that were taken from the pipeline's file, and the names that
+    the pipeline's file doesn't have (a typo, or a setting that is gone). `open_` names the places where a project
+    may have entries of its own, such as one per database.
+    """
+    merged, taken, unknown = dict(own or {}), [], []
+    for key, value in (default or {}).items():
+        name = f"{path}{key}"
+        if key not in merged:
+            merged[key] = value
+            taken.append(name)
+        elif isinstance(value, dict) and isinstance(merged[key], dict):
+            merged[key], below_taken, below_unknown = with_defaults(
+                merged[key], value, name + ": ", open_
+            )
+            taken += below_taken
+            unknown += below_unknown
+    if path.rstrip(": ") not in open_:
+        unknown += [f"{path}{key}" for key in merged if key not in (default or {})]
+    return merged, taken, unknown
+
+
+def read_settings(own_file, name, open_=()):
+    """A settings file of the project, completed by the one of the same name in the pipeline's config/"""
+    settings, taken, unknown = with_defaults(
+        read_yaml(own_file),
+        read_yaml(os.path.join(workflow.basedir, "..", "config", name)),
+        open_=open_,
+    )
+    # Each SLURM job reads this file again, and only the Snakemake that the user started says it
+    if not workflow.remote_exec:
+        if taken:
+            print(
+                f"[INFO] {own_file} doesn't have these settings, so they have the value of this version of the"
+                f" pipeline ({name} in its config/): {', '.join(taken)}"
+            )
+        if unknown:
+            print(
+                f"[WARN] {own_file} has settings that this version of the pipeline doesn't know, and so doesn't"
+                f" use: {', '.join(unknown)}"
+            )
+    return settings
+
+
+debug(f"Reading: {config['params-file']}")
+params = read_settings(config["params-file"], "params.yaml")
+
+debug(f"Reading: {config['docker-file']}")
+docker = read_settings(config["docker-file"], ".docker.yml")
+
+debug(f"Reading: {config['features-file']}")
+features = read_yaml(config["features-file"])
+
+debug(f"Reading sample metadata: {config['sample-file']}")
+samples = pd.read_table(config["sample-file"], comment="#", dtype="str")
+
+
+def listed(text):
+    """A comma-separated setting as a list, without empty entries"""
+    return [entry.strip() for entry in str(text or "").split(",") if entry.strip()]
+
+
+def stop(message):
+    """Stop before any job starts, with a message that says what to change"""
+    raise ValueError("\n\n" + message + "\n")
+
+
+def check_sheet(samples, sample_file):
+    """Stop if the sample sheet lacks something that only this pipeline needs"""
+    columns = [
+        "sample_id",
+        "library_id",
+        "forward_filename",
+        "reverse_filename",
+        "use_for_mock",
+    ]
+    missing = [column for column in columns if column not in samples.columns]
+    if missing:
+        stop(
+            f"{sample_file} lacks the column(s) {', '.join(missing)}. Are the columns separated by tabs?"
+            " For single-end reads, reverse_filename stays, with nothing in it."
+        )
+    if samples.empty:
+        stop(f"{sample_file} has no samples")
+    if samples["forward_filename"].isna().any():
+        stop(f"{sample_file}: every row needs a forward_filename")
+    if (
+        samples["reverse_filename"].isna().any()
+        and samples["reverse_filename"].notna().any()
+    ):
+        stop(
+            f"{sample_file} has rows with and without a reverse_filename. Paired and single-end reads can't go into"
+            " one mock reference, so run them as two projects."
+        )
+    strange = sorted(set(samples["use_for_mock"].fillna("(empty)")) - {"YES", "NO"})
+    if strange:
+        stop(
+            f"{sample_file}: use_for_mock has to be YES or NO, and not {', '.join(strange)}"
+        )
+    if not (samples["use_for_mock"] == "YES").any():
+        stop(
+            f"{sample_file}: no sample has YES in the column use_for_mock, so there is nothing to build the mock"
+            " reference from. Set it for the samples with the most reads."
+        )
+
+
+check_sheet(samples, config["sample-file"])
+
+
+def validate_samples(samples, sample_file):
+    """Refuse a sample sheet whose rows would silently collapse onto one library or one file.
+
+    Every per-library output is keyed on (sample_id, library_id), so a duplicated pair means only
+    the first row's reads are ever linked by reads__link__run - the other rows' files are silently
+    ignored.
+    """
+    read_columns = ["forward_filename", "reverse_filename"]
+    columns = ["sample_id", "library_id"] + read_columns
+    problems = []
+
+    # The names become parts of file names: "sample.library". With a dot in a name, such a name can be cut at the wrong
+    # place, and a space or a slash breaks the commands. GBS-SNP-CROP also writes a dot for every _ into its VCF files, so
+    # a_1 and a.1 would be the same there.
+    for column in ["sample_id", "library_id"]:
+        names = samples[column].dropna()
+        bad = sorted(set(names[~names.str.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]*")]))
+        if bad:
+            problems.append(
+                f"Names in {column} with other characters than letters, digits, _ and -, or not starting with a"
+                f" letter or digit:\n" + ", ".join(repr(name) for name in bad) + "\n\nRename them in the sample"
+                " sheet. The names of the read files can stay as they are."
+            )
+    without_name = samples[["sample_id", "library_id"]].isna().any(axis=1)
+    if without_name.any():
+        problems.append(
+            "Rows without sample_id or library_id:\n"
+            + samples.loc[without_name, columns].to_string(index=False)
+        )
+
+    dup_pair = samples.duplicated(["sample_id", "library_id"], keep=False)
+    if dup_pair.any():
+        problems.append(
+            "Duplicate (sample_id, library_id) pairs:\n"
+            + samples.loc[dup_pair, columns].to_string(index=False)
+            + "\n\nlibrary_id must be unique per sequencing lane/library within a sample (e.g."
+            " L001, L002, ...), or concatenate the lanes first (workflow/scripts/"
+            "concatenateFiles.sh). Don't use the Illumina S-number (e.g. S14): it is shared"
+            " by all lanes of a sample. Otherwise only the first row's reads are processed"
+            " and the other rows are silently dropped."
+        )
+
+    # Across both columns, so a file listed as forward on one row and reverse on another (or
+    # as both forward and reverse of one row) is caught too.
+    paths = samples[read_columns].apply(
+        lambda col: col.map(os.path.normpath, na_action="ignore")
+    )
+    all_paths = pd.concat([paths[col] for col in read_columns]).dropna()
+    dup_path = paths.isin(all_paths[all_paths.duplicated()].tolist()).any(axis=1)
+    if dup_path.any():
+        problems.append(
+            "Rows pointing to the same forward/reverse file:\n"
+            + samples.loc[dup_path, columns].to_string(index=False)
+            + "\n\nEach FASTQ must be listed exactly once, otherwise its reads are counted"
+            " once per row."
+        )
+
+    if problems:
+        raise ValueError(
+            f"Invalid sample sheet {sample_file}:\n\n" + "\n\n".join(problems)
+        )
+
+
+validate_samples(samples, config["sample-file"])
+
+# Process sample information
+debug("Processing sample metadata...")
+
+
+debug("Generating global variables from sample metadata...")
+
+SAMPLE_LIBRARY = samples[["sample_id", "library_id"]].values.tolist()
+debug(f"Generated sample-library pairs: {len(SAMPLE_LIBRARY)}")
+
+# Load paths and features
+debug("Loading pipeline-specific paths and feature settings...")
+
+SAMPLES = list(dict.fromkeys(samples["sample_id"]))
+# One row of a sample with YES is enough
+with_yes = set(samples.loc[samples["use_for_mock"] == "YES", "sample_id"])
+MOCK_SAMPLES = [sample for sample in SAMPLES if sample in with_yes]
+debug(f"Samples: {len(SAMPLES)}, of these for the mock reference: {MOCK_SAMPLES}")
+
+# check_sheet() made sure that all rows have a reverse file, or none
+PAIRED = bool(samples["reverse_filename"].notna().all())
+ENDS = (1, 2) if PAIRED else (1,)
+debug(f"Reads: {'paired' if PAIRED else 'single-end'}")
+
+
+def enzyme_site(setting):
+    """The recognition site of an enzyme, without the mark for the place of the cut"""
+    site = re.sub(r"[^A-Za-z]", "", str(config.get(setting) or "")).upper()
+    if not site or set(site) - set("ACGT"):
+        stop(
+            f'{setting} in config.yaml is "{config.get(setting)}". It has to be a site of A, C, G and T, such as GAATTC'
+        )
+    return site
+
+
+ENZYME_1 = enzyme_site("enzyme_1")
+ENZYME_2 = enzyme_site("enzyme_2")
+debug(f"Enzymes: {ENZYME_1} and {ENZYME_2}")
+
+GENOME = features.get("genome") or ""
+EXISTING_MOCK = features.get("mock_reference") or ""
+EXISTING_VARIANTS = features.get("existing_variants") or ""
+
+# Snakemake would find a missing file too, but its message doesn't name the setting
+for setting in ("genome", "mock_reference", "existing_variants"):
+    path = features.get(setting)
+    if path and not os.path.exists(path):
+        stop(
+            f"{setting} in features.yaml: {path} doesn't exist (seen from {os.getcwd()})"
+        )
+if bool(EXISTING_MOCK) != bool(EXISTING_VARIANTS):
+    stop(
+        "mock_reference and existing_variants in features.yaml belong together: the module genotype looks at the"
+        " variants of the second in the sequences of the first. Set both, or none."
+    )
+debug(f"Genome: {GENOME or 'none, so the modules reference and compare do not run'}")
+debug(
+    f"Existing mock reference: {EXISTING_MOCK or 'none, so the module genotype does not run'}"
+)
+
+# What the reads are mapped to. The draft is the mock reference before its refinement: once as one long sequence, in
+# which the variants are called, and once as its clusters, whose coverage the refinement uses
+ALIGN_TO = ["draft", "clusters", "mock"] + (
+    ["genome", "digest", "digest_selected"] if GENOME else []
+)
+# What the variants are called in
+CALL_IN = ["draft", "mock"] + (["genome"] if GENOME else [])
+
+CALL_TYPE = params["call"]["gbs_snp_crop"]["type"]
+if CALL_TYPE not in ("snp", "indel"):
+    stop(
+        f'call: gbs_snp_crop: type in params.yaml is "{CALL_TYPE}". It has to be "snp" or "indel"'
+    )
+
+# The letter that GBS-SNP-CROP knows a format by, and the end of its file name
+FORMATS = {
+    "R": ("R", "R.txt"),
+    "Tassel": ("T", "Tassel.hmp.txt"),
+    "Plink": ("P", "Plink.tped"),
+    "HetFreq": ("H", "HetFreq.txt"),
+}
+OTHER_FORMATS = listed(params["call"]["vcf"]["other_formats"])
+if set(OTHER_FORMATS) - set(FORMATS):
+    stop(
+        f'call: vcf: other_formats in params.yaml is "{", ".join(OTHER_FORMATS)}". It can have {", ".join(FORMATS)}'
+    )
+
+config["pipeline_folder"] = config["pipeline_folder"].rstrip('/') + '/'
+debug(f"Used pipeline folder: " + config["pipeline_folder"])
+
+REPORT_SCRIPT = os.path.join(
+    config["pipeline_folder"], "workflow/scripts/R/render_report.R"
+)
+debug(f"R script for the reports: {REPORT_SCRIPT}")
+
+# The escalation orders, one line per rule with its resource sets, separated by commas.
+# A project set up with an earlier version has no escalation-file in its config.yaml
+raw = read_yaml(config.get("escalation-file", "config/escalation.yaml"))
+
+ESCALATION_CONFIG = {k: [x.strip() for x in v.split(",")] for k, v in raw.items()}
+
+# What every rule's shell block starts with. shell.prefix replaces Snakemake's default prefix, so it has to repeat
+# "set -euo pipefail": without that, a rule ignores any failing command except its last one.
+# Braces are doubled ({{ }}) because Snakemake fills in the prefix as it does a command.
+#
+# $TMPDIR      A container may not see the folder that $TMPDIR names, as /tmp is bound to the project's tmp folder there.
+#              So it's made here, as rules and tools expect that it exists.
+# debug        `debug "name=value ..."` prints only with PIPELINE_DEBUG=1, which the run script exports, and which gets
+#              through SLURM and into the container, as both inherit the environment of the shell that submits.
+# report_failed_attempt
+#              Rules that write a log per attempt (try_log={log}.try{resources.attempt}) only rename it to {log} when
+#              they succeed. When such a rule fails, this copies the attempt's log to {log}, with a last line that says
+#              what happened, and shows its end in the job's own output (SLURM's log), which the rule's redirection
+#              doesn't reach any more. Otherwise {log} stays empty and SLURM's log shows nothing.
+# job_tmp      `job_tmp work results/x/tmp.XXXXXX` makes a folder of this job's own and puts its path into $work. The
+#              folder is removed however the job ends: at its end, after an error, and when SLURM stops it (TERM).
+# stage_database
+#              `stage_database db <name> <file or folder> <fast folder> <local folder> <attempt> <last attempt> [<files>]`
+#              copies a database to the first of the two folders that has room for it, into a folder of the job's own
+#              (job_tmp), and puts the place to read it from into $db. Without room, only the last attempt reads the
+#              database where it is, and an earlier one stops, so that the next starts with the next resource set.
+#              <files> names what to copy from a folder (default: everything), such as "*.k2d".
+# at_exit      runs when the command ends, however it ends: report_failed_attempt, then the folders of job_tmp are removed.
+#              A rule that sets an EXIT trap of its own replaces it and loses both. So rules use job_tmp for what has to
+#              be cleaned up. A rule that needs more defines a function before_exit, which at_exit calls first, with the
+#              status that the command ended with: before_exit() {{ if [ "$1" -ne 0 ]; then ...; fi; }}
+shell.prefix(
+    'set -euo pipefail; '
+    'if [ -n "${{TMPDIR:-}}" ]; then mkdir -p "$TMPDIR" 2> /dev/null || true; fi; '
+    'debug() {{ '
+    'if [ "${{PIPELINE_DEBUG:-0}}" = "1" ]; then echo "[DEBUG] $*" >&2; fi; '
+    '}}; '
+    'exec 9>&2; '
+    'report_failed_attempt() {{ '
+    'local status=${{1:-$?}} final; '
+    'case "${{try_log:-}}" in *.try[0-9]*) ;; *) return 0 ;; esac; '
+    'if [ "$status" -eq 0 ] || [ ! -f "$try_log" ]; then return 0; fi; '
+    'final="${{try_log%.try*}}"; '
+    '{{ cat "$try_log"; echo "FAILED with exit code $status at $(date "+%F %T"), on ${{HOSTNAME:-?}}."'
+    ' "This log is also in $try_log."; }} > "$final" 2> /dev/null || true; '
+    '{{ echo "The rule failed (exit code $status). The end of its log $final:"; tail -n 30 "$final"; }}'
+    ' >&9 2> /dev/null || true; '
+    '}}; '
+    'JOB_TMP=(); '
+    'job_tmp() {{ '
+    'local __made; '
+    '__made=$(mktemp -d "$2"); '
+    'JOB_TMP+=("$__made"); '
+    'printf -v "$1" "%s" "$__made"; '
+    '}}; '
+    'stage_database() {{ '
+    'local __var="$1" __name="$2" __from="$3" __fast="$4" __disk="$5" __attempt="$6" __last="$7" __files="${{8:-*}}"; '
+    'local __size __place __room __copy; '
+    '__size=$(du -sbL "$__from" | cut -f1); '
+    'for __place in "$__fast" "$__disk"; do '
+    'if [ -z "$__place" ]; then continue; fi; '
+    '__room=$(timeout 100s df --output=avail -B1 "$__place" 2> /dev/null | tail -n 1 || echo 0); '
+    'echo "The database has $__size bytes, and $__place has room for ${{__room:-0}}"; '
+    'if [ "$__size" -lt "${{__room:-0}}" ] 2> /dev/null; then '
+    'job_tmp __copy "$__place/$__name.XXXXXX"; '
+    'echo "Copying the database to $__copy"; '
+    'if [ -d "$__from" ]; then cp -L "$__from"/$__files "$__copy"/; printf -v "$__var" "%s" "$__copy"; '
+    'else cp -L "$__from" "$__copy"/; printf -v "$__var" "%s" "$__copy/$(basename "$__from")"; fi; '
+    'return 0; '
+    'fi; '
+    'done; '
+    'if [ "$__attempt" -ge "$__last" ]; then '
+    'echo "No fast storage has room for the database. This is the last attempt, so it is read from where it is"; '
+    'printf -v "$__var" "%s" "$__from"; '
+    'return 0; '
+    'fi; '
+    'echo "No fast storage has room for the database. Attempt $__attempt stops here, so that the next one starts with'
+    ' the next resource set"; '
+    'return 1; '
+    '}}; '
+    'at_exit() {{ '
+    'local __status=$? __folder; '
+    'if declare -F before_exit > /dev/null; then before_exit "$__status" || true; fi; '
+    'report_failed_attempt "$__status"; '
+    'for __folder in ${{JOB_TMP[@]+"${{JOB_TMP[@]}}"}}; do rm -rf "$__folder" 2> /dev/null || true; done; '
+    '}}; '
+    'trap at_exit EXIT; '
+    "trap 'exit 143' TERM INT; "
+)
+
+# Import subworkflows
+debug("Including subworkflows...")
+
+
+# validate_samples() only lets these names through. With them, "sample.library" in a file name can be read in one way only
+wildcard_constraints:
+    sample_id="[A-Za-z0-9_-]+",
+    library_id="[A-Za-z0-9_-]+",
+    end="1|2",
+    reference="draft|clusters|mock|genome|digest|digest_selected|existing",
+    variants="filtered|unfiltered",
+    query="clusters|mock",
+    part=r"\d+",
+
+
+include: "rules/folders.smk"
+include: "rules/helpers/__main__.smk"
+include: "rules/reads/__main__.smk"
+include: "rules/reference/__main__.smk"
+include: "rules/preprocess/__main__.smk"
+include: "rules/mock/__main__.smk"
+include: "rules/align/__main__.smk"
+include: "rules/call/__main__.smk"
+include: "rules/compare/__main__.smk"
+include: "rules/genotype/__main__.smk"
+include: "rules/report/__main__.smk"
+include: "rules/devel/throw_error.smk"
+
+
+debug("Subworkflows included. Ready to run.")
+
+
+rule all:
+    """Run the entire pipeline"""
+    input:
+        rules.reads.input,
+        rules.reference.input if GENOME else [],
+        rules.preprocess.input,
+        rules.mock.input,
+        rules.align.input,
+        rules.call.input,
+        rules.compare.input if GENOME else [],
+        rules.genotype.input if EXISTING_MOCK else [],
+        rules.report.input,
+
+
+# ------------------------------------------------------------------------------
+# Retries follow the escalation order
+# ------------------------------------------------------------------------------
+# A retry has to be a new SLURM job with the next resource set, so only the Snakemake that submits
+# the jobs may retry. Each SLURM job runs its own Snakemake on this file (workflow.remote_exec), and
+# a retry there would rerun the command in the same job, with the numbers of a resource set the job
+# doesn't have. The attribute has to be restart_times, which is what Snakemake reads.
+
+debug("Adjusting retries based on escalation configuration...")
+
+for r in workflow.rules:
+    # One attempt per resource set
+    retries = 0 if workflow.remote_exec else len(get_escalation_order(r.name)) - 1
+    r.restart_times = retries
+    debug(f"Rule '{r.name}': retries set to {retries}")
+
+# Said once, by the Snakemake that the user started, and not again by each job
+if not workflow.remote_exec:
+    for problem in escalation_lines_without_effect(
+        ESCALATION_CONFIG,
+        [r.name for r in workflow.rules if r.shellcmd],
+        [r.name for r in workflow.rules if not r.shellcmd],
+    ):
+        print(f"[WARN] {problem}")
+
+    from snakemake import __version__ as _snakemake_version
+
+    if refused_snakemake(_snakemake_version):
+        raise WorkflowError(refused_snakemake(_snakemake_version))
+
+
+# ------------------------------------------------------------------------------
+# Checksums of the results
+# ------------------------------------------------------------------------------
+# After each successful job, the md5 of its results is computed in the same SLURM job, outside of the
+# container. At the end of the run, they go into one list per tool folder: results/<module>/<tool>.md5.
+# This is added to the rules here and not in their shell commands, because a changed command would make
+# Snakemake run everything again in existing projects. See workflow/scripts/result_checksums.py.
+
+# A project set up with an earlier version has no such line in its config.yaml
+RESULT_CHECKSUMS = str(config.get("result_checksums", True)).lower() != "false"
+
+if RESULT_CHECKSUMS:
+    sys.path.insert(0, os.path.join(workflow.basedir, "scripts"))
+    import result_checksums
+
+    if not any([result_checksums.add_to_rule(r) for r in workflow.rules]):
+        print("[WARN] This version of Snakemake can't compute checksums of the results")
+
+
+onsuccess:
+    if RESULT_CHECKSUMS and workflow.is_main_process:
+        result_checksums.at_the_end()
+
+
+onerror:
+    if RESULT_CHECKSUMS and workflow.is_main_process:
+        result_checksums.at_the_end()

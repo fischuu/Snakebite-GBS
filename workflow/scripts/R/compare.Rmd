@@ -1,0 +1,251 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: compare"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("compare")
+
+QUERIES <- c(clusters = "Draft", mock = "Mock reference")
+TARGETS <- c(genome = "Genome", digest = "All predicted fragments", digest_selected = "Selected fragments")
+
+similarity <- load_tool("the similarity table", {
+  file <- p("results", "compare", "similarity", "similarity.tsv")
+  if (file.exists(file)) {
+    table <- read_tsv(file, col_types = "cd", na = "NA", progress = FALSE)
+    setNames(table$value, table$variable)
+  }
+}, NULL)
+mapped <- load_tool("minimap2", map_dfr(names(QUERIES), function(query) map_dfr(names(TARGETS), function(target) {
+  file <- p("results", "compare", "minimap2", paste0(query, "_vs_", target, ".flags.txt"))
+  if (!file.exists(file)) return(tibble())
+  flags <- read_counted(readLines(file, warn = FALSE))
+  has <- function(bit) bitwAnd(as.integer(flags$value), bit) > 0
+  primary <- !has(256L) & !has(2048L)
+  tibble(query = query, target = target, clusters = sum(flags$n[primary]), mapped = sum(flags$n[primary & !has(4L)]),
+         secondary = sum(flags$n[has(256L)]), supplementary = sum(flags$n[has(2048L)]))
+})))
+loci <- load_tool("bedtools", map_dfr(names(QUERIES), function(query) {
+  file <- p("results", "compare", "loci", paste0(query, ".loci.bed"))
+  if (file.exists(file) && file.size(file) > 0) read_tsv(file, col_names = c("sequence", "start", "end"), col_types = "cdd", progress = FALSE) %>% mutate(query = query) else tibble()
+}))
+if (nrow(loci) > 0) loci <- mutate(loci, length = end - start)
+index <- load_tool("samtools faidx", read_tsv(p("results", "reference", "genome", "genome.fa.fai"), col_names = c("sequence", "bases"), col_types = "cd", progress = FALSE) %>% select(sequence, bases))
+```
+
+```{r brief}
+section("Results in brief", {
+  if (nrow(mapped) == 0) {
+    no_output("minimap2", "results/compare/minimap2/")
+  } else {
+    one <- filter(mapped, query == "mock", target == "genome")
+    share <- 100 * one$mapped / max(one$clusters, 1)
+    para("**", fmt_pct(share), "** of the ", fmt_int(one$clusters), " sequences of the mock reference map to the genome. ",
+         if (nrow(loci) > 0) paste0("They cover ", fmt_int(sum(loci$query == "mock")), " different places.", if (paired()) " A cluster of two joined reads has two places, one for each read."))
+    selected <- filter(mapped, query == "mock", target == "digest_selected")
+    if (nrow(selected) > 0) para("To the predicted fragments of the selected size, ", fmt_pct(100 * selected$mapped / max(selected$clusters, 1)), " of them map.")
+    if (share < 80) {
+      para("**Many clusters aren't in the genome.** They may come from bacteria, from another species, or from parts that the genome doesn't have. Compare some of them with a large database, such as with BLAST.")
+    } else {
+      para("So nearly all clusters are from the species of the genome.")
+    }
+  }
+})
+```
+
+```{r mapping}
+section("The mock reference in the genome", {
+  if (nrow(mapped) > 0) {
+    show_table(
+      mapped %>% transmute(
+        Clusters = QUERIES[query], `Compared with` = TARGETS[target], Number = fmt_int(clusters), Mapped = fmt_pct(100 * mapped / pmax(clusters, 1)),
+        `Further places` = fmt_int(secondary), `In parts` = fmt_int(supplementary)
+      ),
+      "How many clusters map (minimap2). Further places are other good hits of the same cluster, as in repeats, and In parts means that two parts of a cluster map to different places", "clusters_mapped", export = mapped
+    )
+    placed <- load_tool("samtools view", map_dfr(names(QUERIES), function(query) {
+      file <- p("results", "compare", "minimap2", paste0(query, "_vs_genome.stats.txt"))
+      if (!file.exists(file)) return(tibble())
+      numbers <- read_samstats(file)
+      tibble(query = query, bases = numbers[["total length"]], aligned = numbers[["bases mapped (cigar)"]], mismatches = numbers[["mismatches"]])
+    }))
+    if (nrow(placed) > 0) {
+      show_table(
+        placed %>% transmute(Clusters = QUERIES[query], Bases = fmt_int(bases), Aligned = fmt_int(aligned), `Aligned (%)` = fmt_pct(100 * aligned / bases), Differences = fmt_int(mismatches), `Per 1,000 bp` = fmt_num(1000 * mismatches / pmax(aligned, 1), 2)),
+        "The bases of the clusters on the genome. Differences are those between the mock reference and the genome, with gaps", "bases_aligned", export = placed
+      )
+    }
+  }
+})
+```
+
+```{r loci}
+section("The places in the genome", {
+  if (nrow(loci) > 0) {
+    describe <- loci %>% group_by(query) %>% summarise(loci = n(), total = sum(length), median = median(length), longest = max(length), .groups = "drop") %>% arrange(match(query, names(QUERIES)))
+    show_table(
+      describe %>% transmute(Clusters = QUERIES[query], Places = fmt_int(loci), Together = fmt_bp(total), `Of the genome` = fmt_pct(100 * total / sum(index$bases), 3), `Median length` = fmt_bp(median), Longest = fmt_bp(longest)),
+      "The places of the genome that the clusters cover. Clusters that overlap form one place", "places", export = describe
+    )
+    number <- load_tool("bedtools genomecov", map_dfr(names(QUERIES), function(query) {
+      file <- p("results", "compare", "loci", paste0(query, ".coverage.bed"))
+      read_tsv(file, col_names = c("sequence", "start", "end", "clusters"), col_types = "cddd", progress = FALSE) %>% group_by(clusters = pmin(clusters, 10)) %>% summarise(bases = sum(end - start), .groups = "drop") %>% mutate(query = query)
+    }))
+    if (nrow(number) > 0) {
+      wide <- number %>% group_by(query) %>% mutate(share = fmt_pct(100 * bases / sum(bases), 2)) %>% ungroup() %>% transmute(`Clusters at the same place` = ifelse(clusters == 10, "10 or more", as.character(clusters)), order = clusters, query = QUERIES[query], share) %>%
+        pivot_wider(names_from = query, values_from = share, values_fill = "0%") %>% arrange(order) %>% select(-order)
+      show_table(wide, "How many clusters lie on the same bases. In a good mock reference, each place has one cluster. With more of them, the reads of one locus are spread over several clusters", "clusters_per_place", export = number)
+    }
+    per_chromosome <- loci %>% filter(query == "mock") %>% count(sequence, name = "places") %>% right_join(index, by = "sequence") %>% mutate(places = coalesce(places, 0L), per_mb = 1e6 * places / bases) %>% arrange(desc(bases))
+    show_table(
+      per_chromosome %>% transmute(Sequence = sequence, Length = fmt_bp(bases), Places = fmt_int(places), `Per Mb` = fmt_num(per_mb)),
+      "Places of the mock reference on the sequences of the genome, beginning with the longest", "places_per_chromosome", export = per_chromosome, max_rows = 40
+    )
+    lengths <- loci %>% count(query, length = 10 * (pmin(length, 1000) %/% 10) + 5)
+    write_tsv(lengths, file.path(ctx$tables, "length_of_places.tsv"))
+    show_figure(
+      ggplot(lengths, aes(length, n)) + geom_col(width = 10, fill = PALETTE[[1]]) + facet_wrap(~ factor(QUERIES[query], levels = QUERIES), scales = "free_y") + labs(x = "Length of the place (bp, longer ones at 1,000)", y = "Places") + theme_report(),
+      "length_of_places", "Lengths of the places.", height = 2.6
+    )
+  }
+})
+```
+
+```{r sites}
+section("The enzyme sites next to the places", {
+  counts <- load_tool("bedtools getfasta", map_dfr(c("left", "right"), function(side) {
+    file <- p("results", "compare", "loci", paste0("mock.", side, ".counts.txt"))
+    if (file.exists(file) && file.size(file) > 0) read_counted(readLines(file, warn = FALSE)) %>% transmute(n, bases = value, side = side) else tibble()
+  }))
+  if (nrow(counts) > 0) {
+    turned <- function(site) paste(rev(strsplit(chartr("ACGT", "TGCA", site), "")[[1]]), collapse = "")
+    sites <- c(ctx$config$enzyme_1, ctx$config$enzyme_2)
+    pattern <- paste(unique(c(sites, map_chr(sites, turned))), collapse = "|")
+    found <- counts %>% group_by(side) %>% summarise(places = sum(n), with_site = sum(n[grepl(pattern, bases)]), .groups = "drop")
+    para(
+      "Each locus lies between two sites of the enzymes (", sites[[1]], " and ", sites[[2]], "), so one of these should be in the 6 bases next to a place of the mock reference. This is the case for ",
+      paste0(fmt_pct(100 * found$with_site / found$places), " on the ", found$side, " side", collapse = " and "), ". ", if (paired()) "Where a cluster consists of two joined reads, each read has the site only on its outer side, so about half of both sides is as good as it gets then." else "Single-end reads end inside of their fragment, so only one side of each place can have the site."
+    )
+    if (any(found$with_site / found$places < 0.4)) para("**This is less than expected.** Maybe the clusters aren't from these enzymes, or the reads were trimmed at their start.")
+    top <- counts %>% group_by(side) %>% arrange(desc(n), .by_group = TRUE) %>% mutate(rank = row_number(), share = 100 * n / sum(n)) %>% ungroup()
+    show_table(
+      top %>% filter(rank <= 15) %>% transmute(rank, side, text = paste0(bases, " (", fmt_pct(share), ")")) %>% pivot_wider(names_from = side, values_from = text, values_fill = "") %>% rename(Rank = rank, `Left side` = left, `Right side` = right),
+      "The most frequent 6 bases on both sides of the places of the mock reference", "flanking_bases", export = top
+    )
+  } else {
+    no_output("bedtools", "results/compare/loci/")
+  }
+})
+```
+
+```{r samples}
+section("The loci of each sample in the genome", {
+  table <- load_tool("StringTie", map_dfr(sample_names(), function(sample) {
+    assembled <- read_gtf_loci(p("results", "compare", "stringtie", paste0(sample, ".gtf")))
+    file <- p("results", "compare", "subread", paste0(sample, ".txt"))
+    reads <- if (file.exists(file) && file.size(file) > 0) read_tsv(file, comment = "#", col_types = cols(.default = "c"), progress = FALSE) else NULL
+    counts <- if (is.null(reads)) NA_real_ else as.numeric(reads[[ncol(reads)]])
+    top <- sort(counts, decreasing = TRUE)
+    tibble(sample = sample, loci = nrow(assembled), median_length = if (nrow(assembled) > 0) median(assembled$end - assembled$start + 1) else NA_real_, all_loci = sum(!is.na(counts)), with_reads = sum(counts > 0, na.rm = TRUE),
+           reads = sum(counts, na.rm = TRUE), over_200 = sum(counts > 200, na.rm = TRUE), in_top_1_pct = if (sum(counts, na.rm = TRUE) > 0) 100 * sum(top[seq_len(ceiling(length(top) / 100))]) / sum(top) else NA_real_)
+  }))
+  merged <- read_gtf_loci(p("results", "compare", "stringtie", "merge", "loci.gtf"))
+  if (nrow(table) > 0) {
+    para("This doesn't use the mock reference. StringTie joins the reads of a sample that overlap in the genome to loci, and the loci of all samples together are **", fmt_int(nrow(merged)), "**. featureCounts counted the reads in them.")
+    show_table(
+      table %>% transmute(Sample = sample, Loci = fmt_int(loci), `Median length` = fmt_bp(median_length), `Common loci with reads` = fmt_int(with_reads), Reads = fmt_int(reads), `Over 200 reads` = fmt_int(over_200), `Reads in the top 1%` = fmt_pct(in_top_1_pct)),
+      "Loci of each sample in the genome. The last column is the share of the reads in the 1% of the common loci with the most reads", "loci_per_sample", export = table, max_rows = 60
+    )
+    show_figure(
+      ggplot(table, aes(loci, sample_factor(sample))) + geom_col(fill = PALETTE[[1]]) + labs(x = "Loci in the genome", y = NULL) + theme_report() + library_axis(nrow(table)),
+      "loci_per_sample", "Loci with reads in the genome. A sample with far more loci than the others may have been cut in other places, or have another size selection.", height = rows_height(nrow(table))
+    )
+  } else {
+    no_output("StringTie", "results/compare/stringtie/")
+  }
+})
+```
+
+```{r ends}
+section("The bases next to the read pairs", {
+  if (!paired()) {
+    para("The reads are single-end, so there are no pairs to look at.")
+  } else {
+    ends <- load_tool("bedtools bamtobed", map_dfr(sample_names(), function(sample) map_dfr(c("left", "right"), function(side) {
+      file <- p("results", "compare", "read_ends", paste0(sample, ".", side, ".fa"))
+      if (!file.exists(file) || file.size(file) == 0) return(tibble())
+      # Counted by the shell, as these files have two lines for each read pair
+      counted <- read_counted(system(sprintf("grep -v '^>' %s | tr acgtn ACGTN | sort | uniq -c", shQuote(file)), intern = TRUE))
+      transmute(counted, sample = sample, side = side, n, bases = value)
+    })))
+    if (nrow(ends) > 0) {
+      total <- ends %>% group_by(side, bases) %>% summarise(n = sum(n), .groups = "drop_last") %>% arrange(desc(n), .by_group = TRUE) %>% mutate(rank = row_number(), share = 100 * n / sum(n)) %>% ungroup()
+      show_table(
+        total %>% filter(rank <= 10) %>% transmute(rank, side, text = paste0(bases, " (", fmt_pct(share), ")")) %>% pivot_wider(names_from = side, values_from = text, values_fill = "") %>% rename(Rank = rank, `Left end` = left, `Right end` = right),
+        "The most frequent 6 bases next to the read pairs of all samples in the genome. They should have the enzyme sites", "read_ends", export = head(total, 2000)
+      )
+    } else {
+      no_output("bedtools", "results/compare/read_ends/")
+    }
+  }
+})
+```
+
+```{r variants}
+section("Where the variants of the mock reference are", {
+  table <- load_tool("samtools flagstat", map_dfr(c("draft", "mock"), function(query) {
+    file <- p("results", "compare", "variants", paste0(query, ".flagstat.txt"))
+    if (file.exists(file)) count_reads(file) %>% transmute(query = query, variants = reads, mapped) else tibble()
+  }))
+  if (nrow(table) > 0) {
+    para("The bases around each variant were mapped to the genome. `results/compare/variants/` has their places, which is how a variant of the mock reference is found in the genome.")
+    show_table(
+      table %>% transmute(`Variants of the` = c(draft = "Draft", mock = "Mock reference")[query], Number = fmt_int(variants), `In the genome` = fmt_int(mapped), Share = fmt_pct(100 * mapped / pmax(variants, 1))),
+      "Variants whose surroundings map to the genome", "variants", export = table
+    )
+  } else {
+    no_output("bwa", "results/compare/variants/")
+  }
+})
+```
+
+```{r similarity}
+section("Numbers to compare mock references", {
+  if (!is.null(similarity)) {
+    para("If you build the mock reference again with other samples or limits, compare these numbers. They are in `results/compare/similarity/similarity.tsv`.")
+    value <- function(names) unname(similarity[names])
+    # In the table, the alignments of the clusters are percentages, and those of the reads are shares
+    table <- tibble(
+      what = c("Clusters that map to the genome", "Clusters that map to all predicted fragments", "Clusters that map to the selected fragments", "Alignments of the reads of a sample that map to the clusters", "Alignments of these reads that are further places"),
+      draft = value(c("mtrs.mapping_rate", "mfi.mapping_rate", "msi.mapping_rate", "sampleMock.alignment_rate", "sampleMock.secondary_rate")) * c(1, 1, 1, 100, 100),
+      mock = value(c("fmtrs.mapping_rate", "ffi.mapping_rate", "fsi.mapping_rate", "sampleFinalMock.alignment_rate", "sampleFinalMock.secondary_rate")) * c(1, 1, 1, 100, 100)
+    )
+    show_table(table %>% transmute(Number = what, Draft = fmt_pct(draft, 2), `Mock reference` = fmt_pct(mock, 2)), "The draft and the mock reference", "similarity", export = tibble(variable = names(similarity), value = similarity))
+  } else {
+    no_output("mock_similarity.py", "results/compare/similarity/")
+  }
+})
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  para(
+    "> The sequences of the mock reference were mapped to the reference genome and to its *in silico* fragments with ", tv("minimap2"), " (-ax sr). The covered places and the bases next to them were extracted with ", tv("BEDTools"),
+    ". From the alignments of the reads to the genome, loci were assembled with ", tv("StringTie"), " (-m 50 -s 1), merged (-T ", ctx$params$compare$stringtie$min_tpm, "), and their reads counted with ", tv("featureCounts"),
+    " (--primary -M). The surroundings of the variants were mapped to the genome with ", tv("BWA"), " mem."
+  )
+})
+```
+
+```{r end}
+report_end(c(
+  minimap2 = "Clusters on the genome and on its fragments", loci = "Places of the clusters, and the bases next to them", stringtie = "Loci of each sample in the genome", subread = "Reads of each sample at these loci",
+  read_ends = "The bases next to the read pairs", variants = "Places of the variants in the genome", similarity = "Table with the main numbers", transanno = "Chain file between mock reference and genome, only made if asked for"
+))
+```

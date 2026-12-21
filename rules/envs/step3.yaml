@@ -1,8 +1,0 @@
-name: step3
-channels:
-  - bioconda
-  - anaconda
-  - conda-forge
-dependencies:
-  - bedtools=2.28.0
-  - samtools=1.9

@@ -1,0 +1,5 @@
+sample_id	library_id	forward_filename	reverse_filename	use_for_mock	group
+fish01	L001	reads/fish01_L001_R1.fastq.gz	reads/fish01_L001_R2.fastq.gz	YES	north
+fish01	L002	reads/fish01_L002_R1.fastq.gz	reads/fish01_L002_R2.fastq.gz	YES	north
+fish02	L001	reads/fish02_L001_R1.fastq.gz	reads/fish02_L001_R2.fastq.gz	YES	south
+fish03	L001	reads/fish03_L001_R1.fastq.gz	reads/fish03_L001_R2.fastq.gz	NO	south

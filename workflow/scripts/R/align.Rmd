@@ -1,0 +1,166 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: align"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("align")
+
+references <- c("draft", "clusters", "mock", if (nzchar(ctx$features$genome %||% "")) c("genome", "digest", "digest_selected"))
+rates <- load_tool("samtools flagstat", map_dfr(references, function(reference) {
+  files <- setNames(p("results", "align", "bwa", reference, paste0(sample_names(), ".flagstat.txt")), sample_names())
+  files <- files[file.exists(files)]
+  map_dfr(files, count_reads, .id = "sample") %>% mutate(reference = reference, .before = 1)
+}))
+if (nrow(rates) > 0) rates <- mutate(rates, mapped_pct = 100 * mapped / pmax(reads, 1), proper_pct = 100 * proper / pmax(reads, 1))
+coverage <- load_tool("samtools idxstats", read_coverage("mock"), NULL)
+depth <- if (!is.null(coverage)) {
+  counts <- coverage$reads
+  tibble(
+    sample = colnames(counts), reads = colSums(counts), loci = nrow(counts), with_reads = colSums(counts > 0), with_10 = colSums(counts >= 10),
+    median_reads = apply(counts, 2, median), gini = apply(counts, 2, gini)
+  )
+} else {
+  tibble()
+}
+```
+
+```{r brief}
+section("Results in brief", {
+  if (nrow(rates) == 0) {
+    no_output("samtools flagstat", "results/align/bwa/")
+  } else {
+    mock <- filter(rates, reference == "mock")
+    para("On average, **", fmt_pct(mean(mock$mapped_pct)), "** of the reads map to the mock reference (", fmt_pct(min(mock$mapped_pct)), " to ", fmt_pct(max(mock$mapped_pct)), ").",
+         if ("genome" %in% rates$reference) paste0(" In the genome it is ", fmt_pct(mean(filter(rates, reference == "genome")$mapped_pct)), "."))
+    if (nrow(depth) > 0) {
+      para("A sample has reads on ", fmt_pct(mean(100 * depth$with_reads / depth$loci)), " of the ", fmt_int(depth$loci[[1]]), " loci on average, and at least 10 reads on ",
+           fmt_pct(mean(100 * depth$with_10 / depth$loci)), ".")
+      poor <- filter(depth, with_reads < 0.5 * median(with_reads))
+      far <- filter(mock, mapped_pct < median(mapped_pct) - 15)
+      bullets(c(
+        if (nrow(poor) > 0) paste0("**Few loci** in ", paste0("`", poor$sample, "`", collapse = ", "), ": less than half as many as in the median sample. Too few reads, or DNA of poor quality."),
+        if (nrow(far) > 0) paste0("**Few mapped reads** in ", paste0("`", far$sample, "`", collapse = ", "), ". The sample may be another species, or contaminated."),
+        if (nrow(poor) + nrow(far) == 0) "No sample stands out."
+      ))
+    }
+  }
+})
+```
+
+```{r rates}
+section("Mapped reads", {
+  if (nrow(rates) > 0) {
+    wide <- rates %>% transmute(sample, reference = factor(REFERENCE_LABELS[reference], levels = REFERENCE_LABELS[references]), value = fmt_pct(mapped_pct)) %>%
+      arrange(reference) %>% pivot_wider(names_from = reference, values_from = value) %>% arrange(match(sample, sample_names()))
+    show_table(
+      wide %>% rename(Sample = sample),
+      paste0("Share of the reads that map to each reference. The draft has all clusters in one sequence, and the mock reference only the clusters with enough reads",
+             if ("digest" %in% references) ". The predicted fragments are those of the module reference" else ""),
+      "mapped_reads", export = rates, max_rows = 60
+    )
+    show_figure(
+      ggplot(rates, aes(mapped_pct, sample_factor(sample))) +
+        geom_point(aes(colour = ifelse(sample %in% mock_samples(), "Used for the mock reference", "Not used for it")), size = 1.5) +
+        facet_wrap(~ factor(REFERENCE_LABELS[reference], levels = REFERENCE_LABELS[references]), nrow = if (length(references) > 3) 2 else 1) +
+        scale_colour_manual(values = c(`Used for the mock reference` = PALETTE[[1]], `Not used for it` = PALETTE[[2]]), name = NULL) +
+        labs(x = "Mapped reads (%)", y = NULL) +
+        theme_report() +
+        library_axis(length(sample_names())),
+      "mapped_reads", "Mapped reads of each sample. If the samples that weren't used for the mock reference map worse, it doesn't represent them well, and needs some of them too.",
+      height = rows_height(length(sample_names())) * (if (length(references) > 3) 1.8 else 1)
+    )
+    if (paired()) {
+      proper <- rates %>% filter(reference %in% c("mock", "genome")) %>% transmute(sample, reference = REFERENCE_LABELS[reference], value = fmt_pct(proper_pct)) %>% pivot_wider(names_from = reference, values_from = value)
+      show_table(proper %>% rename(Sample = sample), "Share of the reads whose mate maps in the expected distance and direction", "proper_pairs", max_rows = 60)
+    }
+  }
+})
+```
+
+```{r coverage}
+section("Reads on the loci of the mock reference", {
+  if (nrow(depth) == 0) {
+    no_output("samtools idxstats", "results/align/bwa/mock/")
+  } else {
+    show_table(
+      depth %>% transmute(
+        Sample = sample, `Mapped reads` = fmt_int(reads), `Loci with reads` = fmt_int(with_reads), `In percent` = fmt_pct(100 * with_reads / loci),
+        `With 10 or more` = fmt_pct(100 * with_10 / loci), `Median reads` = fmt_num(median_reads, 0), Inequality = fmt_num(gini, 2)
+      ),
+      "Coverage of the loci. Inequality is the Gini index: 0 if all loci have the same number of reads, and near 1 if a few have nearly all", "coverage", export = depth, max_rows = 60
+    )
+    curves <- map_dfr(depth$sample, ~ mutate(lorenz(coverage$reads[, .x]), sample = .x))
+    write_tsv(curves, file.path(ctx$tables, "lorenz_curves.tsv"))
+    show_figure(
+      ggplot(curves, aes(loci_pct, reads_pct, group = sample)) +
+        geom_abline(linetype = "dashed", colour = "grey50") +
+        geom_line(colour = PALETTE[[1]], alpha = 0.6, linewidth = 0.3) +
+        labs(x = "Loci, beginning with those that have the fewest reads (%)", y = "Share of the reads (%)") +
+        theme_report(),
+      "lorenz_curves", "How unequally the reads are spread, one line per sample. On the dashed line, all loci would have the same number of reads. The further below it, the more reads go to a few loci.", height = 3.2
+    )
+    covered <- rowSums(coverage$reads > 0)
+    groups <- tibble(samples = seq(0, ncol(coverage$reads))) %>% mutate(loci = map_int(samples, ~ sum(covered == .x)), reads = map_dbl(samples, ~ sum(coverage$reads[covered == .x, ])))
+    write_tsv(groups, file.path(ctx$tables, "shared_loci.tsv"))
+    show_figure(
+      groups %>% transmute(samples, `Loci (%)` = 100 * loci / sum(loci), `Reads (%)` = 100 * reads / max(sum(reads), 1)) %>% pivot_longer(-samples) %>%
+        ggplot(aes(samples, value)) +
+        geom_col(fill = PALETTE[[1]]) +
+        facet_wrap(~name) +
+        labs(x = "Samples with reads on the locus", y = NULL) +
+        theme_report(),
+      "shared_loci", "In how many samples the same loci were sequenced, and how many reads these loci have. Variants can only be compared at loci that most samples share.", height = 2.8
+    )
+    total <- rowSums(coverage$reads)
+    deep <- tibble(locus = rownames(coverage$reads), length = coverage$length, reads = total, share_pct = 100 * total / max(sum(total), 1)) %>% arrange(desc(reads))
+    show_table(
+      deep %>% head(10) %>% transmute(Locus = locus, Length = fmt_bp(length), Reads = fmt_int(reads), Share = fmt_pct(share_pct, 2)),
+      "The loci with the most reads of all samples. Often these are repeats, the mitochondrion or the chloroplast", "deepest_loci", export = deep
+    )
+  }
+})
+```
+
+```{r shared}
+section("Which samples share their loci", {
+  if (!is.null(coverage) && ncol(coverage$reads) > 2) {
+    present <- coverage$reads > 0
+    both <- crossprod(present)
+    either <- outer(colSums(present), colSums(present), "+") - both
+    shared <- 100 * both / pmax(either, 1)
+    long <- as_tibble(as.data.frame(as.table(shared), stringsAsFactors = FALSE)) %>% setNames(c("a", "b", "shared_pct"))
+    write_tsv(long, file.path(ctx$tables, "shared_between_samples.tsv"))
+    show_figure(
+      ggplot(long, aes(factor(a, levels = sample_names()), sample_factor(b), fill = shared_pct)) +
+        geom_tile() +
+        scale_fill_viridis_c(name = "Shared loci (%)") +
+        labs(x = NULL, y = NULL) +
+        theme_report() +
+        theme(axis.text.x = if (ncol(shared) > 60) element_blank() else element_text(angle = 90, hjust = 1, vjust = 0.5)) +
+        library_axis(ncol(shared)),
+      "shared_between_samples", "Loci with reads in both samples, as a share of the loci that at least one of the two has.", width = 5.5, height = max(3.5, rows_height(ncol(shared), 0.17, 2))
+    )
+  }
+})
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  settings <- ctx$params$align
+  para(
+    "> The trimmed reads were mapped to the mock reference", if ("genome" %in% references) " and to the reference genome" else "", " with ", tv("BWA"), " mem (options -M ", settings$bwa$extra,
+    "). Alignments were sorted and filtered with ", tv("SAMtools"), " (mapping quality of at least ", settings$samtools$min_mapq, ", without the flags ", settings$samtools$exclude_flags, ")."
+  )
+})
+```
+
+```{r end}
+report_end(c(bwa = "The alignments of each sample, in a folder for each reference", index = "The indexes of BWA"))
+```

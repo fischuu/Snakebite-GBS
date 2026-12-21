@@ -1,0 +1,64 @@
+# Execution parameters
+---
+preprocess:
+  cutadapt:
+    extra: ""  # More options of cutadapt, which removes the recognition sites of config.yaml from the reads
+  trimmomatic:
+    adapters: "CTGTCTCTTATACACATCT"  # Adapter sequences, with commas between them, or the path of a FASTA file. This one is Nextera's
+    illuminaclip: "2:30:12"  # Mismatches in the seed, score of a pair, score of a single read
+    min_length: 32  # Shorter reads are removed. This runs first, so reads that are trimmed afterwards can be shorter
+    leading: 30  # Bases at the start of a read are cut as long as their quality is below this
+    sliding_window: "8:30"  # A read is cut where the mean quality in a window of 8 bases falls below 30
+    trailing: 30  # Bases at the end of a read are cut as long as their quality is below this
+  fastx:
+    min_quality: 20  # Only for the target preprocess__fastx: bases below this quality become N
+  multiqc:
+    extra: ""  # More options of MultiQC
+
+mock:
+  gbs_snp_crop:
+    read_length: 125  # Pairs that don't overlap are only joined if the forward read has at least this length - 19, and the reverse read this length - 5
+    min_merged_length: 32  # Shortest fragment after merging the two reads of a pair (PEAR -n)
+    pvalue: 0.01  # Limit for merging the two reads of a pair (PEAR -p)
+    clustering: "consout"  # What vsearch writes for a cluster: "consout" for the consensus, "centroids" for one of its fragments
+    identity: 0.90  # Fragments that are at least this similar go into one cluster (vsearch --id)
+    min_cluster_length: 80  # Shorter clusters are left out of the mock reference
+  refine:
+    min_reads: 25  # A cluster stays in the mock reference if more than this many reads of all samples together map to it ...
+    min_samples: 3  # ... and if at least this many samples have a read on it. With few samples, this has to be lower
+
+align:
+  bwa:
+    extra: "-K 200000000"  # More options of bwa mem. -K gives the same result for any number of threads
+  samtools:
+    min_mapq: 0  # Alignments with a lower mapping quality are removed (samtools view -q)
+    require_flags: 0  # Only alignments with all these flags are kept (-f)
+    exclude_flags: 2308  # Alignments with one of these flags are removed (-F). 2308 is unmapped, secondary and supplementary
+
+call:
+  samtools:
+    min_base_quality: 30  # Bases below it aren't counted (samtools mpileup -Q)
+    min_mapq: 0  # Alignments below it aren't counted (-q)
+    extra: "-B -C 50"  # More options of samtools mpileup. -B switches off the correction of base qualities, -C lowers the mapping quality of reads with many mismatches
+  gbs_snp_crop:
+    type: "snp"  # "snp" for SNPs only, "indel" for SNPs and indels
+    lines_per_part: 1000000  # The candidate positions are counted in parts of this size at the same time
+    min_depth_homozygote: 3  # A homozygote needs at least this many reads if the other allele has none (-mnHoDepth0) ...
+    min_depth_homozygote_one_alt: 10  # ... and this many if the other allele has one (-mnHoDepth1)
+    min_depth_heterozygote: 3  # Each allele of a heterozygote needs at least this many reads (-mnHetDepth)
+    min_alt_strength: 0.8  # Of all reads without the main allele, at least this share has the second one. Otherwise the position isn't biallelic (-altStrength)
+    min_allele_ratio: 0.25  # With 20 reads or more, the rarer allele of a heterozygote has at least this ratio to the other one (-mnAlleleRatio)
+    min_call_rate: 0.75  # More than this share of the samples needs a genotype (-mnCall)
+    min_mean_depth: 3  # Mean depth of the samples with a genotype (-mnAvgDepth) ...
+    max_mean_depth: 200  # ... and its upper limit, as repeats are too deep (-mxAvgDepth)
+  vcf:
+    other_formats: ""  # Formats besides VCF, with commas between them: "R", "Tassel", "Plink", "HetFreq"
+  case_control:  # Only for the report, and only if the sample sheet has a column casecontrol with "case" and "control"
+    max_wrong_cases: 2  # The report lists variants that separate the two groups. So many cases may have a genotype that doesn't fit ...
+    max_wrong_controls: 5  # ... and so many controls
+  flanks:
+    length: 25  # Bases on each side of a variant, for the FASTA file with its surrounding
+
+compare:  # Only with a genome in features.yaml
+  stringtie:
+    min_tpm: 0  # Loci with less are left out when the loci of all samples are merged (stringtie --merge -T)

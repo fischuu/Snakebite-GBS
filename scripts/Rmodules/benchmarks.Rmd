@@ -1,6 +1,0 @@
-# Benchmarks
-
-## Runtimes per calculation step
-
-This part needs to be added still, sorry!
-

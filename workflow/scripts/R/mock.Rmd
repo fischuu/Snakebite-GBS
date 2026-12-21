@@ -1,0 +1,152 @@
+---
+title: "Snakebite-GBS"
+subtitle: "Module report: mock"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+geometry: margin=2cm
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = "asis")
+source(file.path(pipeline_folder, "workflow", "scripts", "R", "report_helpers.R"), local = knitr::knit_global())
+report_start("mock")
+
+clusters <- load_tool("the refinement", {
+  file <- p("results", "mock", "refine", "clusters.tsv")
+  if (file.exists(file)) read_table_quiet(file, col_types = "cdddc") else tibble()
+})
+pear <- load_tool("PEAR", {
+  file <- p("results", "mock", "gbs_snp_crop", "pear.txt")
+  if (file.exists(file) && file.size(file) > 0) read_pear(file) else tibble()
+})
+settings <- ctx$params$mock
+kept <- if (nrow(clusters) > 0) filter(clusters, kept == "yes") else tibble()
+# Two reads that don't overlap are joined with 20 T, which no real cluster is likely to have
+joined <- load_tool("the clusters", {
+  file <- p("results", "mock", "refine", "mock_reference.fa")
+  if (file.exists(file)) {
+    lines <- readLines(file, warn = FALSE)
+    sequences <- lines[!startsWith(lines, ">")]
+    c(joined = sum(grepl("T{20}", sequences)), all = length(sequences))
+  }
+}, NULL)
+```
+
+```{r brief}
+section("Results in brief", {
+  if (nrow(clusters) == 0) {
+    no_output("the refinement", "results/mock/refine/")
+  } else {
+    para(
+      "The reads of ", plural(length(mock_samples()), "sample"), " gave **", fmt_int(nrow(clusters)), " clusters**. Of these, **", fmt_int(nrow(kept)), "** (",
+      fmt_pct(100 * nrow(kept) / nrow(clusters)), ") have more than ", settings$refine$min_reads, " reads in at least ", settings$refine$min_samples,
+      " samples, and form the **mock reference** of ", fmt_bp(sum(kept$length)), "."
+    )
+    para("The kept clusters have ", fmt_pct(100 * sum(kept$reads) / max(sum(clusters$reads), 1)), " of the reads that map to any cluster.")
+    digest <- p("results", "reference", "digest", "fragments.tsv")
+    if (nzchar(ctx$features$genome %||% "") && file.exists(digest)) {
+      expected <- sum(read_table_quiet(digest, col_types = "ccdcc")$selected == "yes")
+      para("The digestion of the genome predicts ", fmt_int(expected), " fragments of the selected size, so there are ", fmt_num(nrow(kept) / expected, 2), " clusters per expected locus. ",
+           "A number far above 1 means that loci were split, or that the size selection was wider than planned.")
+    }
+    if (nrow(kept) / nrow(clusters) < 0.1) {
+      para("Less than a tenth of the clusters was kept. This is common, as each sequencing error that isn't similar enough makes a cluster of its own.")
+    }
+  }
+})
+```
+
+```{r design}
+section("Samples of the mock reference", {
+  chosen <- tibble(sample = sample_names(), used = ifelse(sample %in% mock_samples(), "yes", "no"))
+  if (nrow(pear) > 0) {
+    table <- pear %>% mutate(pairs = merged + discarded + stitched + lost)
+    show_table(
+      table %>% transmute(
+        Sample = sample, `Read pairs` = fmt_int(pairs), Merged = fmt_pct(100 * merged / pairs), Joined = fmt_pct(100 * stitched / pairs),
+        `Too short` = fmt_pct(100 * lost / pairs), Discarded = fmt_pct(100 * discarded / pairs)
+      ),
+      "What happened to the read pairs. Merged pairs overlap (PEAR). The others are joined with 20 T between them, if both reads are long enough. Pairs that are too short for this aren't used for the mock reference",
+      "read_pairs", export = table, max_rows = 60
+    )
+    if (sum(table$lost) > 0.3 * sum(table$pairs)) {
+      para("**Many pairs are too short to be joined.** The limit comes from `read_length` of `mock: gbs_snp_crop` in `config/params.yaml`, which is ", settings$gbs_snp_crop$read_length,
+           " now. Set it to the length of your reads, or lower if trimming shortens many of them.")
+    }
+  } else {
+    para("The reads are single-end, so there are no pairs to merge.")
+  }
+  para("The samples with `YES` in the column `use_for_mock` are: ", paste0("`", mock_samples(), "`", collapse = ", "), ".")
+  write_tsv(chosen, file.path(ctx$tables, "samples.tsv"))
+})
+```
+
+```{r clusters}
+section("Draft and mock reference", {
+  if (nrow(clusters) > 0) {
+    describe <- function(table, name) {
+      tibble(Sequences = name, clusters = nrow(table), total_bp = sum(table$length), shortest = min(table$length), median = median(table$length), longest = max(table$length),
+             reads = sum(table$reads))
+    }
+    both <- bind_rows(describe(clusters, "Draft"), describe(kept, "Mock reference"))
+    show_table(
+      both %>% transmute(Sequences, Clusters = fmt_int(clusters), Total = fmt_bp(total_bp), Shortest = fmt_bp(shortest), Median = fmt_bp(median), Longest = fmt_bp(longest), `Mapped reads` = fmt_int(reads)),
+      "The clusters before and after the refinement", "clusters", export = both
+    )
+    if (!is.null(joined) && paired()) {
+      para(fmt_int(joined[["joined"]]), " of the ", fmt_int(joined[["all"]]), " sequences of the mock reference consist of two reads with 20 T between them, as their fragments are longer than the two reads.")
+    }
+    lengths <- clusters %>% count(length = 10 * (length %/% 10) + 5, kept)
+    write_tsv(lengths, file.path(ctx$tables, "cluster_lengths.tsv"))
+    show_figure(
+      ggplot(lengths, aes(length, n, fill = factor(ifelse(kept == "yes", "In the mock reference", "Removed"), levels = c("Removed", "In the mock reference")))) +
+        geom_col(width = 10) +
+        scale_fill_manual(values = c(`In the mock reference` = PALETTE[[3]], Removed = "grey70"), name = NULL) +
+        labs(x = "Length of the cluster (bp)", y = "Clusters") +
+        theme_report(),
+      "cluster_lengths", paste0("Lengths of the clusters.", if (paired()) " Many clusters at the right end are pairs that were joined without an overlap."), height = 3
+    )
+  }
+})
+```
+
+```{r refinement}
+section("The choice of the clusters", {
+  if (nrow(clusters) > 0) {
+    samples <- clusters %>% count(samples, kept) %>% mutate(kept = ifelse(kept == "yes", "In the mock reference", "Removed"))
+    write_tsv(samples, file.path(ctx$tables, "samples_per_cluster.tsv"))
+    show_figure(
+      ggplot(samples, aes(samples, n, fill = factor(kept, levels = c("Removed", "In the mock reference")))) +
+        geom_col() +
+        scale_fill_manual(values = c(`In the mock reference` = PALETTE[[3]], Removed = "grey70"), name = NULL) +
+        labs(x = "Samples with at least one read on the cluster", y = "Clusters") +
+        theme_report(),
+      "samples_per_cluster", "In how many samples the clusters have reads. Two peaks are normal: errors and contaminants in one or two samples, and real loci in most of them.", height = 3
+    )
+    limits <- crossing(min_reads = sort(unique(c(5, 10, 25, 50, 100, settings$refine$min_reads))), min_samples = sort(unique(pmin(c(1, 2, 3, 5, 10, settings$refine$min_samples), length(sample_names()))))) %>%
+      mutate(clusters = map2_int(min_reads, min_samples, ~ sum(clusters$reads > .x & clusters$samples >= .y)))
+    wide <- limits %>% mutate(min_samples = paste(min_samples, "samples"), min_samples = factor(min_samples, levels = unique(min_samples)), clusters = fmt_int(clusters)) %>% pivot_wider(names_from = min_samples, values_from = clusters)
+    show_table(
+      wide %>% rename(`More reads than` = min_reads),
+      "How many clusters other limits would keep. The rows are min_reads, and the columns min_samples of mock: refine in config/params.yaml", "other_limits", export = limits
+    )
+  }
+})
+```
+
+```{r methods}
+section("Methods text", {
+  para("You can use or adapt this text for a paper. It describes what the rules of this module did.")
+  crop <- settings$gbs_snp_crop
+  para(
+    "> A mock reference was built from the reads of ", length(mock_samples()), " samples with ", tv("GBS-SNP-CROP"), ". ",
+    if (paired()) paste0("Read pairs were merged with ", tv("PEAR"), " (p-value ", crop$pvalue, ", minimum length ", crop$min_merged_length, " bp), and pairs without an overlap were joined by a stretch of 20 T. "),
+    "The fragments were clustered with ", tv("VSEARCH"), " at an identity of ", fmt_pct(100 * crop$identity, 0), ", and clusters of at least ", crop$min_cluster_length, " bp were kept. ",
+    "The reads of all samples were mapped to the clusters, and those with more than ", settings$refine$min_reads, " reads in at least ", settings$refine$min_samples, " samples form the mock reference."
+  )
+})
+```
+
+```{r end}
+report_end(c(refine = "The mock reference, and a table of all clusters of the draft", gbs_snp_crop = "The draft: its clusters, and all of them in one sequence"))
+```
