@@ -40,6 +40,8 @@ input:
 needs:
   - The recognition sites of both enzymes.
   - A reference genome is optional. The mock reference and the variants of an earlier project are too.
+links:
+  Demo run with public data: demo/README.md
 
 # One entry for each folder in workflow/rules/. `first: true` marks the results to look at first.
 modules:

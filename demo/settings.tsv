@@ -1,0 +1,7 @@
+file	key	value
+features.yaml	genome	"resources/genome/CBCPGS01.fasta.gz"
+config.yaml	min_fragment_length	150
+config.yaml	max_fragment_length	400
+params.yaml	preprocess.cutadapt.extra	"-g ^CAATTC"
+params.yaml	mock.gbs_snp_crop.read_length	75
+params.yaml	mock.gbs_snp_crop.identity	0.85

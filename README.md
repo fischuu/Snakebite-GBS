@@ -40,6 +40,18 @@ systems with SLURM, and all required software is bundled in containers. Each mod
 **If you used a version before 0.24**, everything has another name and place now. The [CHANGELOG](CHANGELOG) has a table of the old and the new
 ones, and the old version is still there under the tag or commit that you used.
 
+# Demo run
+
+To see the whole pipeline work before you have data of your own, there is a demo with public data: GBS libraries of five families of European
+whitefish, each with dam, sire and one offspring.
+
+```bash
+python3 workflow/scripts/setup_demo.py --project <new folder> --account <SLURM account>
+```
+
+It downloads the reads and the genome from ENA, checks them and sets up the project folder. See [demo/README.md](demo/README.md) for the data, what to
+expect and how to cite them.
+
 # Contact
 
 Please use the issue tracker on GitHub.

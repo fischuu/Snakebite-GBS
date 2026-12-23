@@ -1,0 +1,38 @@
+# The files of the demo: where each one goes in the project, and where it comes from. workflow/scripts/setup_demo.py reads this.
+#
+# bytes, md5       of the file at the address, as ENA publishes them
+# unpack           empty: the file as it is. gunzip: unpacked. untar: the archive becomes a folder with this path
+# records          only the first records of a FASTQ file are kept, and the download stops after them. Empty: the whole file
+# records_md5      the md5 of the text of these records, not compressed
+path	address	bytes	md5	unpack	records	records_md5
+reads/ERR12530334_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/034/ERR12530334/ERR12530334_1.fastq.gz	77112709	6870d10506d0eff37cd16e7b74db2132			
+reads/ERR12530334_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/034/ERR12530334/ERR12530334_2.fastq.gz	74737090	cb741b8b405de82a9fa5d866ed3c9cb5			
+reads/ERR12530335_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/035/ERR12530335/ERR12530335_1.fastq.gz	65803747	783ccdf16fdc1ea12ae044a3b0fef6bd			
+reads/ERR12530335_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/035/ERR12530335/ERR12530335_2.fastq.gz	67646236	83ab998c9c84dd8543d32655ae32f238			
+reads/ERR12530333_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/033/ERR12530333/ERR12530333_1.fastq.gz	70719820	af300233c0aa28e0b2d6eb909e834baa			
+reads/ERR12530333_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/033/ERR12530333/ERR12530333_2.fastq.gz	73445571	596b18de53e20faf7f0856ca78edec83			
+reads/ERR12530337_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/037/ERR12530337/ERR12530337_1.fastq.gz	60307297	be86952233bf9efcefa5bd34c93f4816			
+reads/ERR12530337_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/037/ERR12530337/ERR12530337_2.fastq.gz	62538933	19437fb46ea40f28116f47b79ea2e2a5			
+reads/ERR12530338_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/038/ERR12530338/ERR12530338_1.fastq.gz	66879281	43fca547764b77e7fa3b326dc2f7e11e			
+reads/ERR12530338_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/038/ERR12530338/ERR12530338_2.fastq.gz	69272546	4eedf5c2c4ee937737e21fb16efd1b3c			
+reads/ERR12530336_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/036/ERR12530336/ERR12530336_1.fastq.gz	70376171	0fd4bff42171c0b617f4ba4e7fdcd347			
+reads/ERR12530336_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/036/ERR12530336/ERR12530336_2.fastq.gz	72821511	ebe8215aa10c3c01aa87f49acb1726a4			
+reads/ERR12530340_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/040/ERR12530340/ERR12530340_1.fastq.gz	73693113	bb78510ae481e1d67dda235fd5e92adb			
+reads/ERR12530340_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/040/ERR12530340/ERR12530340_2.fastq.gz	76228338	683a66617876c5ef8a38bbb4f1742d5e			
+reads/ERR12530341_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/041/ERR12530341/ERR12530341_1.fastq.gz	68914820	7dde6ffa7b4c135513c81b0e1cdd4da9			
+reads/ERR12530341_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/041/ERR12530341/ERR12530341_2.fastq.gz	71303460	eb97737f3299efcdaffde78b85a70edc			
+reads/ERR12530339_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/039/ERR12530339/ERR12530339_1.fastq.gz	68084145	ca700306288a76e8c0d54593bf385e0e			
+reads/ERR12530339_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/039/ERR12530339/ERR12530339_2.fastq.gz	70145287	9910d5cf7eb0c3202cb2cac8c626e12f			
+reads/ERR12530343_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/043/ERR12530343/ERR12530343_1.fastq.gz	85538611	73d0a3caac389951629d4224f52f9ae0			
+reads/ERR12530343_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/043/ERR12530343/ERR12530343_2.fastq.gz	82640263	ed5adb70ca8f7a7c8d885ff63b4394af			
+reads/ERR12530344_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/044/ERR12530344/ERR12530344_1.fastq.gz	73647733	ec602a56ed0dc004be36b1acb7486f3b			
+reads/ERR12530344_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/044/ERR12530344/ERR12530344_2.fastq.gz	75940609	3cbcfc55f6fad05f3e0128698d09eba8			
+reads/ERR12530342_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/042/ERR12530342/ERR12530342_1.fastq.gz	68437778	3d60c60715de0c38ded149aa3410c28b			
+reads/ERR12530342_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/042/ERR12530342/ERR12530342_2.fastq.gz	66290037	a5438ea16a8b1db8ab9c4b09dc92c2bc			
+reads/ERR12530331_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/031/ERR12530331/ERR12530331_1.fastq.gz	75788930	755cf1e98ceeb6995c1346b4ae78f9fb			
+reads/ERR12530331_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/031/ERR12530331/ERR12530331_2.fastq.gz	73237810	08fff80c93a4231881948875a333478c			
+reads/ERR12530332_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/032/ERR12530332/ERR12530332_1.fastq.gz	71257275	74ebe1614bf710a9f78f548d5ff7bc30			
+reads/ERR12530332_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/032/ERR12530332/ERR12530332_2.fastq.gz	73638983	1f5543e5cac9fcd2b693fa2b84828a04			
+reads/ERR12530330_1.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/030/ERR12530330/ERR12530330_1.fastq.gz	60003532	7935d0535354834d7e588918d8b6b918			
+reads/ERR12530330_2.fastq.gz	https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR125/030/ERR12530330/ERR12530330_2.fastq.gz	62017113	b2e94a0a9133aafb3761b7e693558221			
+resources/genome/CBCPGS01.fasta.gz	https://ftp.ebi.ac.uk/pub/databases/ena/wgs/public/cbc/CBCPGS01.fasta.gz	802158727	2c5cce3efac56bd99819ff69f4f6046a			

@@ -28,6 +28,22 @@ bash run_Snakebite-GBS.sh <module>__<tool>
 bash run_Snakebite-GBS.sh report_<module>
 ```
 
+## Demo run
+
+A fixed public dataset goes through the whole pipeline: GBS libraries (EcoRI and SphI) of 15 farmed European whitefish: five families, each with dam,
+sire and one offspring. Use it to see every step and result before you have data of your own, or to try a change on something known.
+
+```bash
+# What would be downloaded, and from where
+python3 workflow/scripts/setup_demo.py --list
+
+# Make the project, download and check the files, write the sample sheet and the settings. Run it on a login node, as it needs the network
+python3 workflow/scripts/setup_demo.py --project /scratch/project_XXXXXXX/GBS_demo --account project_XXXXXXX
+```
+
+The script starts nothing. It ends with what is missing, and with the commands to go on with, which are the same as for any project.
+[demo/README.md](../demo/README.md) describes the data, what to expect, and how to cite them.
+
 ## A good way through a project
 
 1. `bash run_Snakebite-GBS.sh preprocess` trims the reads. Read `Rreports/preprocess.pdf`: it shows how many reads stay, and how long they

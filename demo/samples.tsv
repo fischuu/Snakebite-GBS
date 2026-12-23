@@ -1,0 +1,16 @@
+sample_id	library_id	forward_filename	reverse_filename	use_for_mock	group
+fam04_dam	lib1	reads/ERR12530334_2.fastq.gz	reads/ERR12530334_1.fastq.gz	YES	family04
+fam04_sire	lib1	reads/ERR12530335_1.fastq.gz	reads/ERR12530335_2.fastq.gz	NO	family04
+fam04_offspring	lib1	reads/ERR12530333_1.fastq.gz	reads/ERR12530333_2.fastq.gz	NO	family04
+fam05_dam	lib1	reads/ERR12530337_1.fastq.gz	reads/ERR12530337_2.fastq.gz	YES	family05
+fam05_sire	lib1	reads/ERR12530338_1.fastq.gz	reads/ERR12530338_2.fastq.gz	NO	family05
+fam05_offspring	lib1	reads/ERR12530336_1.fastq.gz	reads/ERR12530336_2.fastq.gz	NO	family05
+fam07_dam	lib1	reads/ERR12530340_1.fastq.gz	reads/ERR12530340_2.fastq.gz	YES	family07
+fam07_sire	lib1	reads/ERR12530341_1.fastq.gz	reads/ERR12530341_2.fastq.gz	NO	family07
+fam07_offspring	lib1	reads/ERR12530339_1.fastq.gz	reads/ERR12530339_2.fastq.gz	NO	family07
+fam09_dam	lib1	reads/ERR12530343_2.fastq.gz	reads/ERR12530343_1.fastq.gz	YES	family09
+fam09_sire	lib1	reads/ERR12530344_1.fastq.gz	reads/ERR12530344_2.fastq.gz	NO	family09
+fam09_offspring	lib1	reads/ERR12530342_2.fastq.gz	reads/ERR12530342_1.fastq.gz	NO	family09
+fam10_dam	lib1	reads/ERR12530331_2.fastq.gz	reads/ERR12530331_1.fastq.gz	YES	family10
+fam10_sire	lib1	reads/ERR12530332_1.fastq.gz	reads/ERR12530332_2.fastq.gz	NO	family10
+fam10_offspring	lib1	reads/ERR12530330_1.fastq.gz	reads/ERR12530330_2.fastq.gz	NO	family10
