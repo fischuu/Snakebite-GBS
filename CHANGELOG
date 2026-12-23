@@ -3,6 +3,10 @@
 
 Version 0.24.*:
 -----------
+5: New: the demo can be set up with one button in Snakekeeper, which also downloads what is needed and starts the run. For this,
+   runs.tsv of the demo names what can be run: all and extra. setup_demo.py has --run <name>, --databases (downloads the databases
+   that are missing, for pipelines whose demo has any) and --json (what there is, for programs). A download that broke now goes on
+   in the middle of the file.
 4: New: a demo run. demo/ names a fixed public dataset that goes through the whole pipeline: GBS libraries of 15 farmed
     European whitefish, five families with dam, sire and one offspring each (ENA study PRJEB66491, runs ERR12530330 to
     ERR12530344, taken whole; Fischer et al. 2025, BMC Genomics), and the genome of the species (GCA_965118095.1;
