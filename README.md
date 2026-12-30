@@ -88,11 +88,8 @@ The analysis is the one of Snakebite-GBS up to version 0.23, which extended GBS-
 pipelines share, and took over the commands and parameters of the tools. Five scripts of GBS-SNP-CROP are in
 `workflow/scripts/gbs_snp_crop/`, with changes from earlier versions of this pipeline, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The layout, the configuration, the resource escalation and the report code come from
-[Snakebite-Holoruminant-MetaG](https://github.com/fischuu/Snakebite-Holoruminant-MetaG) (version
-0.7.0), which was re-implemented from code that was originally derived from
-[`mg_assembly`](https://github.com/3d-omics/mg_assembly). Its README describes this in detail. The module layout, the rule naming
-scheme and some helper code are shared with `mg_quant`, whose notice is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The layout, the configuration, the resource escalation and the report code follow the Snakebite standard and are shared by all Snakebite
+pipelines. The notices for code of others are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 The conversion was done with AI assistance (Claude Code).
 
